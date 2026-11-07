@@ -116,7 +116,11 @@ function deathWhy(cause: string): string {
     crash: 'crashed',
     'native-crash': 'crashed',
     frozen: 'frozen',
-    'force-stopped': 'stoppedByHand',
+    // Not a person stopping the app, whatever the cause's name says: it
+    // is Android's REASON_USER_STOPPED, an Android user stopped - a work
+    // profile paused, a private space locked - with its apps. The name
+    // stays, as the other phones know the cause by it.
+    'force-stopped': 'profileStopped',
     'closed-by-user': 'closed',
     'too-many-resources': 'resources',
     'permissions-changed': 'permissions',

@@ -989,6 +989,9 @@ object Journal {
         ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "permissions-changed"
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "too-many-resources"
         ApplicationExitInfo.REASON_USER_REQUESTED -> "closed-by-user"
+        // An Android user stopped (a work profile paused, a private space
+        // locked), not a person stopping the app: the name is kept, as
+        // the other phones know the cause by it.
         ApplicationExitInfo.REASON_USER_STOPPED -> "force-stopped"
         ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "dependency-died"
         ApplicationExitInfo.REASON_OTHER -> "other"

@@ -140,7 +140,7 @@ export const en = {
     outOfMemory: 'the phone had run out of memory',
     crashed: 'the app hit an error',
     frozen: 'the app had frozen',
-    stoppedByHand: 'the app was stopped by hand',
+    profileStopped: 'the profile of the phone Duetto runs in was stopped, such as the work profile or the private space',
     closed: 'the app was closed',
     resources: 'the phone closed it over resource use',
     permissions: 'permissions changed',

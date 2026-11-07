@@ -132,7 +132,7 @@ export const fr: Dictionary = {
     outOfMemory: 'le téléphone n’avait plus de mémoire',
     crashed: 'l’app a rencontré une erreur',
     frozen: 'l’app s’était figée',
-    stoppedByHand: 'l’app a été arrêtée à la main',
+    profileStopped: 'le profil du téléphone où tourne Duetto a été arrêté, comme le profil professionnel ou l’espace privé',
     closed: 'l’app a été fermée',
     resources: 'le téléphone l’a fermée pour sa consommation',
     permissions: 'les permissions ont changé',
