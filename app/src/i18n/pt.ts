@@ -147,6 +147,7 @@ export const pt: Dictionary = {
     atTime: 'às {time}',
     story: '{who} está de novo alcançável{channel} desde as {back}. Não estava {when}: {why}.',
     mineStory: 'O telefone fechou o Duetto {when}: {why}. Desde então até agora você não estava acessível. Se acontecer de novo, tire do Duetto os limites em segundo plano nas configurações de bateria do telefone.',
+    mineStoryNoAdvice: 'O Duetto foi fechado {when}: {why}. Desde então até agora você não estava acessível.',
     mineClosedStory: 'O Duetto foi fechado {when} de uma destas três formas: pelas configurações do telefone, tirando-o dos apps recentes ou por um app de limpeza. Desde então até agora você não estava acessível. Se não foi você quem o fechou, tire do Duetto os limites em segundo plano nas configurações de bateria do telefone.',
     mineClosedInSettingsStory: 'Você fechou o Duetto {when} pelas configurações do telefone. Desde então até agora você não estava acessível.',
     sinceTime: 'desde as {time}',

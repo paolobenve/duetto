@@ -203,6 +203,9 @@ function deathWhen(when: number): string {
  *
  * Where Android says who asked, and it was the settings, the person did
  * it: they are told so plainly, with no advice (see closedFromSettings).
+ *
+ * And the battery advice only where the phone's limits can be the
+ * cause: see batteryMayHelp.
  */
 export function myDeathStory(when: number, cause: string, description?: string): string {
   if (cause === 'closed-by-user') {
@@ -211,7 +214,32 @@ export function myDeathStory(when: number, cause: string, description?: string):
     }
     return t('death.mineClosedStory', { when: deathWhen(when) });
   }
+  if (!batteryMayHelp(cause)) {
+    return t('death.mineStoryNoAdvice', { when: deathWhen(when), why: deathWhy(cause) });
+  }
   return t('death.mineStory', { when: deathWhen(when), why: deathWhy(cause) });
+}
+
+/**
+ * The closings the battery advice can do nothing about.
+ *
+ * "Lift the background limits" is the cure when the phone itself closed
+ * Duetto, to save power or memory: a signal, "other", a closing for
+ * consumption or for memory, one Android does not name. It was said
+ * after every death, though, and after an error of Duetto's own, a
+ * freeze, Android updating a part of itself or a stopped profile it
+ * sent the person to the battery settings for a cause that is not
+ * there.
+ */
+const NOT_THE_BATTERY = [
+  'crash', 'native-crash', 'frozen', 'start-failed', 'dependency-died', 'self-exit',
+  'force-stopped',
+];
+
+function batteryMayHelp(cause: string): boolean {
+  // updated-self, updated-webview, updated:<name>
+  if (cause.startsWith('updated')) return false;
+  return !NOT_THE_BATTERY.includes(cause);
 }
 
 /**
