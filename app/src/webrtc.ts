@@ -196,7 +196,8 @@ export const DEFAULT_ASPECT = 9 / 16;
 const log = logger('[duetto-rtc]');
 
 /**
- * A camera track that nobody sends any more, handed back to the library.
+ * A camera or microphone track that nobody sends any more, handed back
+ * to the library.
  *
  * stop() only stops the capture. What the library sets up for each
  * camera track - a thread and a graphics context of its own, with their
@@ -208,8 +209,14 @@ const log = logger('[duetto-rtc]');
  * the camera itself - "AbortError" at every switch-on, leaving and
  * becoming unavailable included, as that does not end the process.
  *
+ * A microphone track holds less - its source and itself, no thread - but
+ * a fresh one is opened at every new link and every change of road: in
+ * the month to 7 November the POCO opened 47 a day, 85 on its busiest,
+ * and kept them all.
+ *
  * Only once no sender holds it: a sender describes its track whenever
  * the link is described, and a track handed back can no longer answer.
+ * And only once it is out of the local stream.
  */
 function handBack(track: MediaStreamTrack): void {
   try { track.release(); } catch { /* already gone */ }
@@ -759,18 +766,22 @@ export class ChannelSession {
    * the next the microphone's track is the thing nothing else renews -
    * switching the microphone off and on only disables it. The link is
    * made again by the caller, and the new track goes on it.
+   *
+   * @returns the old track, stopped and out of the stream, for the
+   *   caller to hand back once no sender holds it; null if nothing was
+   *   renewed.
    */
-  async renewMic(): Promise<boolean> {
+  async renewMic(): Promise<MediaStreamTrack | null> {
     const old = this.localStream?.getAudioTracks()[0];
-    if (!this.localStream || !old) return false;
+    if (!this.localStream || !old) return null;
     const fresh = await mediaDevices.getUserMedia({ audio: true, video: false });
     const track = fresh.getAudioTracks()[0];
-    if (!track) return false;
+    if (!track) return null;
     track.enabled = this.micLive();
     this.localStream.removeTrack(old);
     old.stop();
     this.localStream.addTrack(track);
-    return true;
+    return old;
   }
 
   /**
@@ -787,10 +798,13 @@ export class ChannelSession {
   async freshMicOnRoad(): Promise<boolean> {
     const sender = this.liveAudioSender();
     if (!sender) return false;
-    if (!(await this.renewMic())) return false;
+    const old = await this.renewMic();
+    if (!old) return false;
     const track = this.localStream?.getAudioTracks()[0];
     if (!track) return false;
     await sender.replaceTrack(track);
+    // The sender carries the new one now: the old track is nobody's.
+    handBack(old);
     return true;
   }
 
@@ -956,7 +970,12 @@ export class ChannelSession {
      */
     if (this.builtOnce && mine === this.generation) {
       try {
-        if (await this.renewMic()) Journal.mark('mic:fresh-track').catch(() => { /* noop */ });
+        const old = await this.renewMic();
+        if (old) {
+          // The link it rode is closed: no sender holds it.
+          handBack(old);
+          Journal.mark('mic:fresh-track').catch(() => { /* noop */ });
+        }
       } catch (e) {
         Journal.mark(`mic:fresh-track:failed:${String(e)}`).catch(() => { /* noop */ });
       }
@@ -3789,12 +3808,12 @@ export class ChannelSession {
     this.detachPeer();
     this.linkedOnce = false;
     this.balanceHoldUntil = 0;
-    // The link is closed, so no sender holds the camera: out of the
-    // stream, as at a switch-off, and handed back.
+    // The link is closed, so no sender holds the camera or the
+    // microphone: out of the stream, as at a switch-off, and handed back.
     const local = this.localStream;
     for (const t of local?.getTracks() ?? []) {
       t.stop();
-      if (t.kind !== 'video' || !local) continue;
+      if (!local) continue;
       local.removeTrack(t);
       handBack(t);
     }
