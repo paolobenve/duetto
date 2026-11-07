@@ -3798,7 +3798,7 @@ export default function App() {
       // Until touched, not ten seconds: on 28 October the app was opened
       // to answer a call, and the story faded under the hurry of
       // entering. Said here, the notification that said it goes.
-      const story = myDeathStory(m.when, cause);
+      const story = myDeathStory(m.when, cause, m.description);
       setStayingNotice(story);
       setNotice(story);
       Foreground.clearKeptNote().catch(() => {});

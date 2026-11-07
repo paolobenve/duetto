@@ -196,10 +196,41 @@ function deathWhen(when: number): string {
  * three ways are named, and the advice is for when the person did not
  * close it. A force stop through adb is written the same way, but only
  * whoever develops the app uses it, and knows.
+ *
+ * Where Android says who asked, and it was the settings, the person did
+ * it: they are told so plainly, with no advice (see closedFromSettings).
  */
-export function myDeathStory(when: number, cause: string): string {
-  if (cause === 'closed-by-user') return t('death.mineClosedStory', { when: deathWhen(when) });
+export function myDeathStory(when: number, cause: string, description?: string): string {
+  if (cause === 'closed-by-user') {
+    if (closedFromSettings(description)) {
+      return t('death.mineClosedInSettingsStory', { when: deathWhen(when) });
+    }
+    return t('death.mineClosedStory', { when: deathWhen(when) });
+  }
   return t('death.mineStory', { when: deathWhen(when), why: deathWhy(cause) });
+}
+
+/**
+ * The processes the phone's settings close apps from.
+ *
+ * HyperOS writes who asked for a force stop. On 7 November, Force stop
+ * from App info came back "stop com.duetto due to from
+ * process:com.miui.securitycenter" - on Xiaomi phones App info lives in
+ * the Security app - while a force stop through adb gave a pid. Phones
+ * closer to plain Android keep App info in Settings itself.
+ *
+ * Only the whole name counts. The Security app also runs
+ * "com.miui.securitycenter.remote" and "com.miui.securitycenter:ui", and
+ * a closing from a process never seen doing it keeps the three ways. If
+ * one day the Security app closes Duetto by itself from that very
+ * process, the notice will say "you closed it": in the POCO's journals,
+ * from 7 October on, it never did.
+ */
+const SETTINGS_PROCESSES = ['com.miui.securitycenter', 'com.android.settings'];
+
+function closedFromSettings(description?: string): boolean {
+  const asked = /\bfrom process:(\S+)/.exec(description || '');
+  return !!asked && SETTINGS_PROCESSES.includes(asked[1]);
 }
 
 export function deathStory(
