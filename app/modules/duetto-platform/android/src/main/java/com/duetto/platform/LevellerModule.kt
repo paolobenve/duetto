@@ -31,6 +31,8 @@ class LevellerModule(private val ctx: ReactApplicationContext) :
 
     @ReactMethod fun setWanted(on: Boolean) = Leveller.setWanted(on)
 
+    @ReactMethod fun setAbove(on: Boolean) = Leveller.setAbove(on)
+
     @ReactMethod fun setGain(gain: Double) = Leveller.setGain(gain.toFloat())
 
     @ReactMethod fun state(p: Promise) = p.resolve(Leveller.state)

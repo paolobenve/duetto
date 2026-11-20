@@ -324,13 +324,18 @@ export const AppWindow = isAndroid && NativePip
  *
  * While it is "on" the level chosen is applied by it, after the
  * compressor - `setGain` - and the track plays at 1; otherwise the
- * track's volume does it, as before.
+ * track's volume does it, as before. The same while it is "limit": its
+ * limiter alone, for a level over the maximum with the leveller off,
+ * which the track would cut (`setAbove`).
  */
 export const Leveller = isAndroid && NativeLeveller
   ? {
       setWanted: (on) => call(NativeLeveller, 'setWanted', !!on),
+      /** the level chosen is over the maximum: see Leveller.kt, `above` */
+      setAbove: (on) => call(NativeLeveller, 'setAbove', !!on),
       setGain: (gain) => call(NativeLeveller, 'setGain', Number(gain) || 0),
-      /** "on:frequency:<who wrote it>", "off", "waiting", or "failed:why" */
+      /** "on:frequency:<who wrote it>", "limit:frequency:<who wrote it>", "off", "waiting",
+       * "failed:why" or "limit-failed:why" */
       state: () => call(NativeLeveller, 'state'),
       /** Calls `cb(state)` at every change. Gives back the function to stop. */
       subscribe(cb) {
@@ -347,7 +352,8 @@ export const Leveller = isAndroid && NativeLeveller
         return () => sub.remove();
       },
     }
-  : { setWanted: unavailable, setGain: unavailable, state: unavailable, subscribe: () => () => {},
+  : { setWanted: unavailable, setAbove: unavailable, setGain: unavailable, state: unavailable,
+      subscribe: () => () => {},
       available: () => Promise.resolve('no:not-android'), onAvailable: () => () => {} };
 
 export const Codecs = isAndroid && NativeCodecs

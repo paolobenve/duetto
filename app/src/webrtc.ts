@@ -529,8 +529,8 @@ export class ChannelSession {
   private throughGain = 1;
   /** whether we let them: said in the state, and an older app never asks */
   private throughAllowed = true;
-  /** the leveller is working: the level goes to it, the track plays whole */
-  private levelling = false;
+  /** the leveller, or its limiter alone, is working: the level goes to it, the track plays whole */
+  private gainOnEffect = false;
   /** the battery, told to the other side for their diagnostics */
   private battery: { percent: number; charging: boolean } | null = null;
   /** the network carrying us, told with the battery: with diagnostics on */
@@ -3660,16 +3660,23 @@ export class ChannelSession {
     this.broadcastState();
   }
 
+  /** over this the level is over the maximum, which the track would cut: see Leveller.kt, `above` */
+  private static readonly OVER_MAX = 1.01;
+
   private applyGain() {
     const tracks = this.remoteStream?.getAudioTracks?.() ?? [];
     // Their voice through our silence: at the level the listening on
     // would give it, no louder.
     const base = this.peerGain === 0 && this.heardThrough ? this.throughGain : this.peerGain;
     const gain = this.hushed ? 0 : this.ducked ? base * 0.25 : base;
-    // Levelled, the level comes after the compressor, which would undo
-    // it on the track: see Leveller.kt. Silence stays on the track.
-    if (this.levelling) Leveller.setGain(gain).catch(() => { /* noop */ });
-    const onTrack = this.levelling && gain > 0 ? 1 : gain;
+    // Over the maximum, with the leveller off, its limiter alone takes
+    // the level: on the track WebRTC would cut what goes past full
+    // scale. The level chosen decides, not a moment's ducking.
+    Leveller.setAbove(base > ChannelSession.OVER_MAX).catch(() => { /* noop */ });
+    // On the effect, the level comes after the compressor, which would
+    // undo it on the track: see Leveller.kt. Silence stays on the track.
+    if (this.gainOnEffect) Leveller.setGain(gain).catch(() => { /* noop */ });
+    const onTrack = this.gainOnEffect && gain > 0 ? 1 : gain;
     for (const t of tracks) {
       try {
         (t as any)._setVolume?.(onTrack);
@@ -3705,10 +3712,13 @@ export class ChannelSession {
     Journal.mark(`talk-through:${on ? 'on' : 'off'}`).catch(() => { /* noop */ });
   }
 
-  /** The leveller started or stopped working: the level moves to it, or back. */
-  setLevelling(on: boolean) {
-    if (on === this.levelling) return;
-    this.levelling = on;
+  /**
+   * The leveller, or its limiter alone, started or stopped working: the
+   * level moves to it, or back.
+   */
+  setGainOnEffect(on: boolean) {
+    if (on === this.gainOnEffect) return;
+    this.gainOnEffect = on;
     this.applyGain();
   }
 

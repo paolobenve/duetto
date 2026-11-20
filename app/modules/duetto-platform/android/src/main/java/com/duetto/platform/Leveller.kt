@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * The other's voice levelled: the faint raised, the loud brought down,
@@ -35,6 +36,10 @@ import kotlin.math.max
  * with the level. So while the leveller works the track plays at 1 and
  * the level is the limiter's gain here (see setGain, and applyGain in
  * webrtc.ts).
+ *
+ * With the leveller off, the same effect serves the level over the
+ * maximum too, with its limiter alone: there the track's gain cut the
+ * voice instead of raising it (see `above`).
  *
  * It hangs on WebRTC's AudioTrack, which WebRTC does not show: the app's
  * LevelledAudio reaches it and says when it starts and stops. Where it
@@ -113,16 +118,51 @@ object Leveller {
      * through; with the level's +12 dB on top it is at -2 again.
      */
     private const val LIMIT_DB = -14f
+    /**
+     * The ceiling of the limiter alone, AFTER the level (see `above`):
+     * where the leveller's own comes out at its loudest, LIMIT_DB with
+     * the keys' +12 dB on top.
+     */
+    private const val CEILING_DB = -2f
+
+    /** What the effect hung on the voice does. */
+    private enum class Mode {
+        /** the whole leveller: compressor, gate, ceiling */
+        LEVEL,
+        /** the ceiling alone, for the level over the maximum: see `above` */
+        LIMIT,
+    }
 
     /** asked for, in the settings of the connection in use */
     @Volatile private var wanted = false
+    /**
+     * The level chosen is over the maximum.
+     *
+     * With the leveller off, the level goes on the track, and over 1 the
+     * track's volume is WebRTC's gain on the voice that arrives: WebRTC
+     * multiplies it and cuts whatever then goes past full scale, with
+     * nothing to hold it. The Edge at +10 dB, the leveller off, came out
+     * torn on the POCO (13 November). So over the maximum the effect
+     * hangs on all the same with its limiter alone - the compressor and
+     * the gate set to do nothing - and the level after it as its gain,
+     * as the leveller has it: what goes past the ceiling is brought down
+     * instead of cut. At the maximum or under nothing changes: there the
+     * track only lowers, and cuts nothing.
+     */
+    @Volatile private var above = false
     /** the level chosen, as a gain: 1 = as it arrives */
     @Volatile private var gain = 1f
     private var session = 0
     private var channels = 1
     private var dp: DynamicsProcessing? = null
+    /** what the effect hung now does */
+    private var mode = Mode.LEVEL
 
-    /** "on:frequency:<who wrote it>", "off", "waiting" (no voice playing yet), "failed:why" */
+    /**
+     * "on:frequency:<who wrote it>", "limit:frequency:<who wrote it>"
+     * (the limiter alone), "off", "waiting" (no voice playing yet),
+     * "failed:why", "limit-failed:why"
+     */
     @Volatile var state = "off"
         private set
 
@@ -132,6 +172,14 @@ object Leveller {
     @Synchronized
     fun setWanted(on: Boolean) {
         wanted = on
+        apply()
+    }
+
+    /** See `above`: JavaScript says it whenever the level changes. */
+    @Synchronized
+    fun setAbove(on: Boolean) {
+        if (on == above) return
+        above = on
         apply()
     }
 
@@ -145,9 +193,9 @@ object Leveller {
         val d = dp ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         try {
-            d.setMbcBandAllChannelsTo(0, band())
-            d.setMbcBandAllChannelsTo(1, highBand())
-            d.setLimiterAllChannelsTo(limiter())
+            d.setMbcBandAllChannelsTo(0, band(mode))
+            d.setMbcBandAllChannelsTo(1, highBand(mode))
+            d.setLimiterAllChannelsTo(limiter(mode, gain))
         } catch (e: Exception) {
             Log.w(TAG, "leveller gain: ${e.message}")
         }
@@ -177,14 +225,35 @@ object Leveller {
         apply()
     }
 
+    /** The leveller if asked; the limiter alone over the maximum; else nothing. */
+    private fun wantedMode(): Mode? = when {
+        wanted -> Mode.LEVEL
+        // where the engine is known to be missing, not even tried
+        above && !available.startsWith("no") -> Mode.LIMIT
+        else -> null
+    }
+
     private fun apply() {
-        if (!wanted) { release(); say("off"); return }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) { say("failed:android-too-old"); return }
-        if (session == 0) { say("waiting"); return }
-        if (dp != null) return
-        // Born neutral: until JavaScript hears "on" the track still
-        // carries the level, and the two would multiply.
+        val m = wantedMode()
+        if (m == null) { release(); say("off"); return }
+        // Nobody asks for the limiter alone: where it cannot be, the
+        // voice plays as before, and the leveller's states are not used.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            say(if (m == Mode.LEVEL) "failed:android-too-old" else "off")
+            return
+        }
+        if (session == 0) { say(if (m == Mode.LEVEL) "waiting" else "off"); return }
+        val d = dp
+        if (d != null) {
+            // From one to the other the level stays on the effect, where
+            // it is: only what works before it changes.
+            if (m != mode) { mode = m; retune(); say(working(d)) }
+            return
+        }
+        // Born neutral: until JavaScript hears "on" or "limit" the track
+        // still carries the level, and the two would multiply.
         gain = 1f
+        mode = m
         create()
     }
 
@@ -202,33 +271,40 @@ object Leveller {
     @RequiresApi(Build.VERSION_CODES.P)
     private fun create() {
         try {
-            val d = DynamicsProcessing(0, session, config(channels))
+            val d = DynamicsProcessing(0, session, config(channels, mode, gain))
             d.enabled = true
-            val missing = engineMissing(d)
+            val missing = engineMissing(d, limiter(mode, gain).threshold)
             if (missing != null) {
                 try { d.release() } catch (_: Exception) { /* noop */ }
                 tellAvailable("no:$missing")
-                say("failed:$missing")
+                say(failed(missing))
                 return
             }
             dp = d
-            say("on:frequency:${maker(d)}")
+            say(working(d))
         } catch (e: Exception) {
             Log.w(TAG, "leveller: ${e.message}")
             release()
-            say("failed:${e.javaClass.simpleName}(${e.message.orEmpty().take(60)})")
+            say(failed("${e.javaClass.simpleName}(${e.message.orEmpty().take(60)})"))
         }
     }
 
+    /** The state while the effect works: "on" the leveller, "limit" its limiter alone. */
+    private fun working(d: DynamicsProcessing) =
+        "${if (mode == Mode.LEVEL) "on" else "limit"}:frequency:${maker(d)}"
+
+    private fun failed(why: String) =
+        "${if (mode == Mode.LEVEL) "failed" else "limit-failed"}:$why"
+
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun config(channelCount: Int): DynamicsProcessing.Config {
+    private fun config(channelCount: Int, m: Mode, g: Float): DynamicsProcessing.Config {
         val cfg = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
             channelCount, false, 0, true, 2, false, 0, true,
         ).build()
-        cfg.setMbcBandAllChannelsTo(0, band())
-        cfg.setMbcBandAllChannelsTo(1, highBand())
-        cfg.setLimiterAllChannelsTo(limiter())
+        cfg.setMbcBandAllChannelsTo(0, band(m))
+        cfg.setMbcBandAllChannelsTo(1, highBand(m))
+        cfg.setLimiterAllChannelsTo(limiter(m, g))
         return cfg
     }
 
@@ -283,8 +359,8 @@ object Leveller {
         if (sid <= 0) return ""
         var d: DynamicsProcessing? = null
         return try {
-            d = DynamicsProcessing(0, sid, config(1))
-            engineMissing(d)?.let { "no:$it" } ?: "yes"
+            d = DynamicsProcessing(0, sid, config(1, Mode.LEVEL, 1f))
+            engineMissing(d, LIMIT_DB)?.let { "no:$it" } ?: "yes"
         } catch (e: Exception) {
             "no:${e.javaClass.simpleName}(${e.message.orEmpty().take(60)})"
         } finally {
@@ -306,9 +382,9 @@ object Leveller {
      * lost; then the effect goes and the track carries the level again.
      */
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun engineMissing(d: DynamicsProcessing): String? = try {
+    private fun engineMissing(d: DynamicsProcessing, threshold: Float): String? = try {
         val l = d.getLimiterByChannelIndex(0)
-        if (kotlin.math.abs(l.threshold - LIMIT_DB) > 0.5f) "no-engine" else null
+        if (kotlin.math.abs(l.threshold - threshold) > 0.5f) "no-engine" else null
     } catch (e: Exception) {
         "no-engine(${e.javaClass.simpleName})"
     }
@@ -325,25 +401,42 @@ object Leveller {
 
     /** The body of the voice, up to SPLIT_HZ. */
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun band(): DynamicsProcessing.MbcBand =
-        DynamicsProcessing.MbcBand(
+    private fun band(m: Mode): DynamicsProcessing.MbcBand =
+        if (m == Mode.LIMIT) still(SPLIT_HZ)
+        else DynamicsProcessing.MbcBand(
             true, SPLIT_HZ, ATTACK_MS, RELEASE_MS, strength.ratio, strength.threshold, KNEE_DB,
             GATE_DB, EXPANDER_RATIO, 0f, strength.makeup,
         )
 
     /** Over SPLIT_HZ, where a shrill voice has its edge: held harder. */
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun highBand(): DynamicsProcessing.MbcBand =
-        DynamicsProcessing.MbcBand(
+    private fun highBand(m: Mode): DynamicsProcessing.MbcBand =
+        if (m == Mode.LIMIT) still(20_000f)
+        else DynamicsProcessing.MbcBand(
             true, 20_000f, ATTACK_MS, RELEASE_MS, strength.hiRatio, strength.hiThreshold, KNEE_DB,
             GATE_DB - 10f, EXPANDER_RATIO, 0f, strength.hiMakeup,
         )
 
-    /** The ceiling, with the chosen level after it. */
+    /**
+     * A band that leaves the voice as it is, for the limiter alone: 1 to
+     * 1 above and below, no gain. Left on rather than turned off, so that
+     * it does nothing whatever a phone makes of "off".
+     */
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun limiter(): DynamicsProcessing.Limiter {
-        val levelDb = 20f * log10(max(gain, 0.001f))
-        return DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 10f, LIMIT_DB, levelDb)
+    private fun still(cutoff: Float): DynamicsProcessing.MbcBand =
+        DynamicsProcessing.MbcBand(true, cutoff, ATTACK_MS, RELEASE_MS, 1f, 0f, 0f, -90f, 1f, 0f, 0f)
+
+    /**
+     * The ceiling, with the chosen level after it. The leveller has it
+     * at LIMIT_DB before the level; the limiter alone at CEILING_DB after
+     * it, wherever the level is: what the level would push past it is
+     * brought down. Never over full scale, for a level under 1.
+     */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun limiter(m: Mode, g: Float): DynamicsProcessing.Limiter {
+        val levelDb = 20f * log10(max(g, 0.001f))
+        val threshold = if (m == Mode.LEVEL) LIMIT_DB else min(0f, CEILING_DB - levelDb)
+        return DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 10f, threshold, levelDb)
     }
 
     private fun release() {

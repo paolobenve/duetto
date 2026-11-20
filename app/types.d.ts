@@ -213,8 +213,11 @@ declare module 'duetto-platform' {
   /** The other's voice levelled by a compressor: see Leveller.kt. */
   export const Leveller: {
     setWanted(on: boolean): Promise<boolean>;
+    /** the level chosen is over the maximum: see Leveller.kt, `above` */
+    setAbove(on: boolean): Promise<boolean>;
     setGain(gain: number): Promise<boolean>;
-    /** "on:frequency:<who wrote it>", "off", "waiting", or "failed:why" */
+    /** "on:frequency:<who wrote it>", "limit:frequency:<who wrote it>", "off", "waiting",
+     * "failed:why" or "limit-failed:why" */
     state(): Promise<string | false>;
     /** Gives back the function to stop listening. */
     subscribe(cb: (state: string) => void): () => void;

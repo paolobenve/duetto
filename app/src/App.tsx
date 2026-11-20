@@ -2381,6 +2381,8 @@ export default function App() {
   const levelWanted = cfg?.levelVoice === true && levellerUsable;
   const [levellerState, setLevellerState] = useState('off');
   const levellerOn = levellerState.startsWith('on');
+  /** its limiter alone, for a level over the maximum: see Leveller.kt, `above` */
+  const limiterOn = levellerState.startsWith('limit:');
   useEffect(() => {
     const stop = Leveller.subscribe((s) => {
       setLevellerState(s);
@@ -2397,8 +2399,8 @@ export default function App() {
     Leveller.setWanted(levelWanted).catch(() => { /* noop */ });
   }, [levelWanted]);
   useEffect(() => {
-    sessionRef.current?.setLevelling(levellerOn);
-  }, [levellerOn, inChannel, sessionGen]);
+    sessionRef.current?.setGainOnEffect(levellerOn || limiterOn);
+  }, [levellerOn, limiterOn, inChannel, sessionGen]);
   // Whether they may: said to the session, which says it to them.
   const talkThroughAllowed = cfg?.talkThrough !== false;
   useEffect(() => {
