@@ -982,6 +982,14 @@ export default function ChannelScreen(props: Props) {
    */
   const reachable = peerPresent || status === 'together';
 
+  /**
+   * A picture fills the screen, so the card is not drawn: what it says
+   * of a call - theirs, or ours on this phone - goes over the picture,
+   * in the card's order. A call stops only the sound, the video goes
+   * on, and with it on the screen nothing said why they did not answer
+   * (20 November). Not in the little window: the sentence does not fit.
+   */
+  const overPicture = !compact && onlyBig !== null && together;
   // Without this, losing the server left a mute black screen: their
   // video is still there but no frame arrives any more, and nothing
   // explained it.
@@ -989,7 +997,13 @@ export default function ChannelScreen(props: Props) {
   // interruption: said over their picture when there is one, and
   // otherwise in the card, which the notice would cover.
   const notice = !showNotice
-    ? (remoteHasVideo ? serverNote : undefined)
+    ? [
+        overPicture && speaking && peerState.busy === true
+          ? t('channel.peerOnCall', { who: peerName || t('channel.theOther') })
+          : undefined,
+        remoteHasVideo ? serverNote : undefined,
+        overPicture && onCall ? t('channel.onPhoneCall') : undefined,
+      ].filter(Boolean).join('\n') || undefined
     : serverLost
       ? t(serverRestarting ? 'channel.serverRestartingNotice' : 'channel.connectionLost')
       : (connectionState === 'failed'
