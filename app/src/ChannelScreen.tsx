@@ -152,6 +152,15 @@ function dbText(level?: number): string {
  */
 /** The rungs the strip snaps to, the same the keys move by. */
 const SCALE_STEP_DB = 2;
+/**
+ * How far from the cursor a finger may land and still take hold of it:
+ * about a thumb's width, the cursor itself being six points thin.
+ */
+const GRAB_DP = 28;
+/** a finger holding the cursor moves it only past this, not by trembling */
+const GRAB_SLOP_DP = 4;
+/** how long the cursor stands out after a touch that missed it */
+const BECKON_MS = 700;
 
 /**
  * How loud something sounds, against the phone's own top.
@@ -255,13 +264,28 @@ function VolumeScale(p: {
   const figure = p.muted ? '\u00a0' : `${Math.round(loudness(shown))}`;
   const phone = up(p.phone);
   const level = up(shown);
+  /** the cursor's place, for the finger's handlers, which are made once */
+  const levelAt = React.useRef(0);
+  levelAt.current = level;
+  /**
+   * A finger landed on the strip but not on the cursor: the cursor
+   * grows for a moment, to show what is to be taken hold of.
+   */
+  const [beckon, setBeckon] = useState(false);
+  const beckonTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (beckonTimer.current) clearTimeout(beckonTimer.current); }, []);
 
   /**
    * The strip under the finger.
    *
-   * Touching it anywhere goes there, and a finger dragged along it
-   * follows: the keys move by steps of two decibels, the strip goes
-   * where one points and then settles on the nearest step.
+   * The cursor is taken and dragged: the level follows the finger, and
+   * settles on the nearest step - the keys move by steps of two
+   * decibels. A finger that lands elsewhere on the strip moves nothing.
+   * The strip used to jump to wherever it was touched, and on 20
+   * November a thumb taking hold of the phone landed on its middle and
+   * slid down: the voice went from the top to the bottom, with nobody
+   * meaning it. Now only the cursor moves it, and a touch that misses it
+   * makes it stand out for a moment instead.
    */
   const pick = (locationY: number, done: boolean) => {
     if (!p.onPick || h <= 0) return;
@@ -303,15 +327,46 @@ function VolumeScale(p: {
    * or to the bottom, which is what a finger dragged too far means.
    */
   const top = React.useRef(0);
+  /**
+   * How far the cursor was from the finger when the finger took hold of
+   * it, kept while it drags, so that taking hold moves nothing. Null when
+   * the finger landed elsewhere: then the touch moves nothing at all.
+   */
+  const hold = React.useRef<number | null>(null);
+  /** the finger holding the cursor has moved it */
+  const moved = React.useRef(false);
   const finger = React.useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderGrant: (e) => {
       top.current = e.nativeEvent.pageY - e.nativeEvent.locationY;
-      pick(e.nativeEvent.locationY, false);
+      moved.current = false;
+      const off = (h - levelAt.current) - e.nativeEvent.locationY;
+      if (Math.abs(off) <= GRAB_DP) {
+        hold.current = off;
+        return;
+      }
+      hold.current = null;
+      setBeckon(true);
+      if (beckonTimer.current) clearTimeout(beckonTimer.current);
+      beckonTimer.current = setTimeout(() => {
+        beckonTimer.current = null;
+        setBeckon(false);
+      }, BECKON_MS);
     },
-    onPanResponderMove: (e, g) => pick((e.nativeEvent.pageY || g.moveY) - top.current, false),
-    onPanResponderRelease: (e, g) => pick((e.nativeEvent.pageY || g.moveY) - top.current, true),
+    onPanResponderMove: (e, g) => {
+      if (hold.current === null) return;
+      if (!moved.current && Math.abs(g.dy) < GRAB_SLOP_DP) return;
+      moved.current = true;
+      pick((e.nativeEvent.pageY || g.moveY) - top.current + hold.current, false);
+    },
+    onPanResponderRelease: (e, g) => {
+      const off = hold.current;
+      hold.current = null;
+      // Taken and let go where it was: nothing was asked.
+      if (off === null || !moved.current) return;
+      pick((e.nativeEvent.pageY || g.moveY) - top.current + off, true);
+    },
     onPanResponderTerminationRequest: () => false,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [h, span, floor, p.onPick]);
@@ -403,9 +458,13 @@ function VolumeScale(p: {
             </View>
             {/* Where one is listening, in a colour nothing else on the
                 strip wears: it is the one thing here that moves, and it
-                has to look like it can be taken hold of. */}
+                has to look like it can be taken hold of. Bigger for a
+                moment after a touch that missed it: see pick. */}
             {!p.muted ? (
-              <View style={[styles.handle, { bottom: level - 3 }]} />
+              <View style={[
+                styles.handle, beckon ? styles.handleBeckon : null,
+                { bottom: level - (beckon ? 5 : 3) },
+              ]} />
             ) : null}
           </>
         ) : null}
@@ -3303,6 +3362,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffb454',
     borderWidth: 1, borderColor: 'rgba(11,14,20,0.7)',
   },
+  /** the cursor for a moment after a touch that missed it: see pick */
+  handleBeckon: { left: 15, width: 34, height: 10, borderRadius: 5 },
   hushButton: {
     width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center',
     backgroundColor: 'rgba(30,31,34,0.94)', borderWidth: 1, borderColor: 'rgba(230,235,241,0.2)',
