@@ -371,6 +371,24 @@ const REDIAL_AWAKE_MS = 60_000;
 /** each connection's own name for its hold on the processor */
 let redialTags = 0;
 
+/**
+ * What the server last said of this phone, per connection: since when
+ * it is available, and in which state since when.
+ *
+ * Sent back at each join (`kept`), for the server to carry them on
+ * when it no longer remembers the phone. It remembers a phone for a
+ * minute after a drop. On 21 November the POCO was without signal for
+ * an hour, with Duetto running and waiting all along, and came back
+ * "available since" the moment the signal returned.
+ *
+ * Shared by every connection of the process: the app hands over to the
+ * waiting seat and back, and a hole begun on one may end on another.
+ * Kept only in memory, so a Duetto that was closed starts again. A
+ * goodbye (made unavailable, the pair broken) forgets them too: see
+ * close. The moments are on the server's clock, as it said them.
+ */
+const keptMoments = new Map<string, { available: number; since: number; mode: Mode }>();
+
 /** Somebody the server lets in, as the app shows them. */
 export type PersonOnServer = {
   name: string;
@@ -476,6 +494,8 @@ export class Signaling {
   /** the sockets in a row that had no card to show */
   private cardMissed = 0;
   private mode: Mode;
+  /** the state the last join said: the one its `since` belongs to */
+  private modeJoined: Mode = 'listening';
   /**
    * In the room, until the socket goes: losing it is what holds the
    * processor up for the dialling again. Only once per loss - a server
@@ -679,6 +699,7 @@ export class Signaling {
       }
     }
 
+    this.modeJoined = this.mode;
     this.rawSend({
       type: 'join',
       room: this.opts.room,
@@ -694,11 +715,19 @@ export class Signaling {
       version: `${VERSION_LABEL} (${BUILD})`,
       // How it talks: the server judges it, and says its own (see protocol.ts).
       ...PROTOCOL_SAID,
-      mode: this.mode,
+      mode: this.modeJoined,
       side: this.opts.side,
       // A server from before does not read it, and lets in as it did.
       seat: this.opts.seat || undefined,
+      // Our moments, for a server that no longer remembers us: see
+      // keptMoments. An older one does not read them.
+      kept: this.opts.side ? keptMoments.get(this.keptKey()) : undefined,
     });
+  }
+
+  /** where this connection's moments are kept: the server and the room */
+  private keptKey(): string {
+    return `${this.opts.serverUrl}\n${this.opts.room}`;
   }
 
   /**
@@ -821,6 +850,11 @@ export class Signaling {
         this.peerThere = !!msg.peerPresent;
         this.linkUp = true;
         this.letSleep();
+        if (this.opts.side) {
+          keptMoments.set(this.keptKey(), {
+            available: moment(msg.available), since: moment(msg.since), mode: this.modeJoined,
+          });
+        }
         // The held facts go first, so they land in the order they were
         // born, before anything the handlers below decide to say.
         if (this.peerThere) this.flushOutbox();
@@ -859,9 +893,14 @@ export class Signaling {
         });
         break;
 
-      case 'mode-since':
+      case 'mode-since': {
+        const k = keptMoments.get(this.keptKey());
+        // The state the moment belongs to, as the server says it.
+        const mode: Mode = msg.mode === 'active' || msg.mode === 'listening' ? msg.mode : this.mode;
+        if (k) keptMoments.set(this.keptKey(), { ...k, mode, since: moment(msg.since) });
         this.events.onModeSince?.(moment(msg.since));
         break;
+      }
 
       case 'report-result':
         this.events.onReportResult?.(!!msg.ok, msg.error, msg.url);
@@ -1089,6 +1128,11 @@ export class Signaling {
   setMode(mode: Mode) {
     if (mode === this.mode) return;
     this.mode = mode;
+    // Since when, only the server's answer says ('mode-since'). Until
+    // it comes, or if the server cannot be reached, the moment is
+    // unknown and the next join starts it again.
+    const k = keptMoments.get(this.keptKey());
+    if (k) keptMoments.set(this.keptKey(), { ...k, mode, since: 0 });
     this.rawSend({ type: 'mode', mode });
   }
 
@@ -1309,6 +1353,8 @@ export class Signaling {
   close(goodbye = false) {
     this.closedByUser = true;
     this.linkUp = false;
+    // Leaving on purpose ends the stretch: coming back is a new one.
+    if (goodbye) keptMoments.delete(this.keptKey());
     this.letSleep();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
