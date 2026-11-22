@@ -620,6 +620,77 @@ try {
   gr2c.close();
   gr1.close();
 
+  // --- away longer than the server remembers ----------------------------------
+  // An hour without signal, on 21 November, and "available since" came
+  // back as the moment the signal did. The phone that never left says
+  // so, sending back the moments it was given. One that says nothing,
+  // or moments that cannot be, starts again.
+  const away = {};
+  for (const room of ['keptSame', 'keptOther', 'keptNone', 'keptFuture']) {
+    const other = client();
+    await other.open();
+    other.send({ type: 'join', key: KEY, room, name: 'O', side: 'A', mode: 'listening' });
+    await other.expect('joined');
+    const me = client();
+    await me.open();
+    me.send({ type: 'join', key: KEY, room, name: 'M', side: 'B', mode: 'listening' });
+    const joined = await me.expect('joined');
+    await other.expect('peer-joined');
+    me.send({ type: 'mode', mode: 'active' });
+    const moved = await me.expect('mode-since');
+    away[room] = { other, me, joined, moved };
+  }
+  for (const { me } of Object.values(away)) me.close(); // drops, not goodbyes
+  // Longer than RECENT_MS: the server has forgotten them all.
+  await wait(4600);
+  const backFrom = async (room, mode, kept) => {
+    const me = client();
+    await me.open();
+    me.send({ type: 'join', key: KEY, room, name: 'M', side: 'B', mode, kept });
+    const joined = await me.expect('joined');
+    const seen = await away[room].other.expect('peer-joined');
+    return { me, joined, seen };
+  };
+  {
+    const was = away.keptSame;
+    const { me, joined, seen } = await backFrom('keptSame', 'active',
+      { available: was.joined.available, since: was.moved.since, mode: 'active' });
+    check(joined.available === was.joined.available && joined.since === was.moved.since,
+      'away longer than the server remembers, the phone\'s own word keeps both moments');
+    check(seen.available === was.joined.available && seen.since === was.moved.since,
+      'and the other is told the old moments');
+    me.close();
+  }
+  {
+    const was = away.keptOther;
+    const { me, joined } = await backFrom('keptOther', 'listening',
+      { available: was.joined.available, since: was.moved.since, mode: 'active' });
+    check(joined.available === was.joined.available && joined.since > was.moved.since,
+      'back in another state: still available since then, waiting since now');
+    me.send({ type: 'mode', mode: 'active' });
+    const movedAgain = await me.expect('mode-since');
+    check(movedAgain.since > was.moved.since,
+      'and back into the channel it is a new stretch, not the one left long ago');
+    me.close();
+  }
+  {
+    const was = away.keptNone;
+    const { me, joined } = await backFrom('keptNone', 'active', undefined);
+    check(joined.available > was.joined.available && joined.since > was.moved.since,
+      'without the phone\'s word, a long absence starts both moments again');
+    me.close();
+  }
+  {
+    const was = away.keptFuture;
+    const later = Date.now() + 60_000;
+    const { me, joined } = await backFrom('keptFuture', 'active',
+      { available: later, since: later, mode: 'active' });
+    check(joined.available > was.joined.available && joined.available < later,
+      'moments yet to come are not believed');
+    me.close();
+  }
+  for (const { other } of Object.values(away)) other.close();
+
   // --- a knock into the hole waits on the doormat ------------------------------
   // Knocking during the other's change of cell used to simply never have
   // happened: now it is honest with the knocker - there IS nobody - and

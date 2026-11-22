@@ -747,6 +747,42 @@ function resumeFor(roomId, side) {
   return st ?? null;
 }
 
+/**
+ * The phone's own word on its moments, for when the server no longer
+ * remembers it.
+ *
+ * Past RECENT_MS a phone that dropped is forgotten, and its return
+ * started everything again. On 21 November a phone was without signal
+ * for an hour, and "available since" and "in the channel since" came
+ * back as the moment the signal did. Only the phone knows that it
+ * never left: Duetto running all along, and nobody making it
+ * unavailable. It says so by sending back the moments this server gave
+ * it (see `kept` in signaling.ts), so they are on this server's clock,
+ * not on the phone's.
+ *
+ * Taken only when the server knows nothing better (see the join), and
+ * only moments of the past. A phone speaks only for itself, and what
+ * it says is only read on a screen. `until` is now: the stretch it was
+ * in before is long over, and going back to it starts a new one.
+ *
+ * @returns {{ mode?: string, since?: number, present: number, until: number } | null}
+ */
+function keptBy(kept, now) {
+  if (!kept || typeof kept !== 'object') return null;
+  const past = (v) => Number.isFinite(v) && v > 0 && v <= now;
+  const present = Number(kept.available);
+  if (!past(present)) return null;
+  const since = Number(kept.since);
+  return {
+    mode: MODES.includes(kept.mode) ? kept.mode : undefined,
+    // Never before being available: in a state since before being
+    // there at all would be a moment that cannot be.
+    since: past(since) ? Math.max(since, present) : undefined,
+    present,
+    until: now,
+  };
+}
+
 function goneFor(roomId, side) {
   if (side !== 'A' && side !== 'B') return null;
   return departed.get(`${roomId}\n${side === 'A' ? 'B' : 'A'}`) ?? null;
@@ -1472,9 +1508,10 @@ wss.on('connection', (ws, req) => {
       // Since when this phone is in this state. A phone coming back on
       // a fresh socket - a change of network - in the state it had is
       // not starting anything: it carries on.
+      // Or, away longer than the server remembers, the phone's own word.
       if (!before && side) {
         before = returning.get(`${roomId}\n${side}`) ?? resumeFor(roomId, side)
-          ?? recentFor(roomId, side);
+          ?? recentFor(roomId, side) ?? keptBy(msg.kept, Date.now());
       }
       const now0 = Date.now();
       ws.since = before && before.mode === ws.mode && before.since ? before.since
@@ -1504,7 +1541,9 @@ wss.on('connection', (ws, req) => {
        * channel or waiting - without a break: unlike `since`, going in
        * and out of the channel does not move it, and neither does a
        * return within the grace of a drop or of a goodbye (a change of
-       * connection, an update). A longer absence starts it again.
+       * connection, an update). A longer absence starts it again,
+       * unless the phone says it never left: a hole in the coverage,
+       * with Duetto running all along (see keptBy).
        */
       ws.present = before?.present || now0;
       // Its own departure is over: it is here.
