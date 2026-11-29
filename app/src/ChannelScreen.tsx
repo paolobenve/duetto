@@ -67,6 +67,15 @@ const FADE_MS = 10000;
 const SLEEP_MS = 60000;
 
 /**
+ * How long the microphone must be held to take the listening along.
+ *
+ * The other buttons open a menu at 350 ms, and a slow touch there opens
+ * at most a menu. Here it would silence the other person too: a touch
+ * that lingers has to stay a touch.
+ */
+const VOICE_BOTH_MS = 600;
+
+/**
  * How visible the controls stay once the fade is over.
  *
  * Forty per cent is the usual one: they can be read, but they do not
@@ -782,6 +791,8 @@ type Props = {
   /** the audio outputs really connected right now */
   audioRoutes: AudioRoute[];
   onToggleAudio: () => void;
+  /** the microphone and the listening, each to the state given: the microphone held down */
+  onSetVoice?: (mic: boolean, listening: boolean) => void;
   onToggleVideo: () => void;
   /** a camera operation under way: the video button waits, faded */
   cameraBusy?: boolean;
@@ -1968,7 +1979,12 @@ export default function ChannelScreen(props: Props) {
             opens nothing: it has no choices of its own - on Android it
             follows the output - and a menu all about the other's voice
             under it was the wrong one. The output's own little button
-            under the scale is gone into this one. */}
+            under the scale is gone into this one.
+            Held down, the microphone takes the output along instead:
+            it changes as a touch would change it, and the output
+            follows - both off, or both back. The silence of a film
+            watched together, one gesture instead of two (a tester, 28
+            November). Undone, both go back to where they were. */}
         <CircleButton
           covered={covered}
           name={audioOn ? 'mic' : 'mic-off'}
@@ -1978,6 +1994,13 @@ export default function ChannelScreen(props: Props) {
           icon={<MicrophoneIcon off={!audioOn} {...(audioOn ? ON_LIGHT : {})} />}
           active={audioOn}
           onPress={press(onToggleAudio)}
+          onLongPress={props.onSetVoice
+            ? press(
+              () => props.onSetVoice?.(!audioOn, !audioOn),
+              () => props.onSetVoice?.(audioOn, !outputMuted),
+            )
+            : undefined}
+          longPressMs={VOICE_BOTH_MS}
         />
         <CircleButton
           covered={covered}
@@ -3050,6 +3073,8 @@ function CircleButton(props: {
   covered?: boolean;
   onPress: () => void;
   onLongPress?: () => void;
+  /** how long the finger stays for the long press, if not 350 ms: see VOICE_BOTH_MS */
+  longPressMs?: number;
   /** a small corner symbol: used for the audio output in use */
   badge?: (p: { size?: number; color?: string }) => JSX.Element;
   active?: boolean;
@@ -3098,7 +3123,7 @@ function CircleButton(props: {
       onLongPress={props.onLongPress
         ? () => { sign(`${props.name}-long`); props.onLongPress?.(); }
         : undefined}
-      delayLongPress={350}
+      delayLongPress={props.longPressMs ?? 350}
       disabled={props.disabled}
       activeOpacity={0.6}>
       {/* The corner symbol lives OUTSIDE the pill, which clips what it

@@ -6054,6 +6054,43 @@ export default function App() {
   useEffect(() => { noteHowItIsPair.current = cfg?.pair?.id; }, [cfg?.pair?.id]);
   noteHowItIsRef.current = () => noteHowItIs(noteHowItIsPair.current);
 
+  /**
+   * The microphone and the listening together, each to the state given:
+   * the microphone held down (see the controls in ChannelScreen).
+   *
+   * The same as the two buttons touched one after the other, but for
+   * the sound: two of them on top of each other said nothing clearly.
+   * One is played - the listening's if it changes, since that is what
+   * matters to the other person; else the microphone's.
+   */
+  const setVoice = useCallback((mic: boolean, listening: boolean) => {
+    const s = inChannelRef.current ? sessionRef.current : null;
+    const micChanges = (s ? s.isAudioEnabled() !== false : audioOnRef.current) !== mic;
+    const listeningChanges = outputMutedRef.current === listening;
+    if (micChanges) {
+      if (s) {
+        s.markHand('audio');
+        setAudioOn(s.toggleAudio());
+        Journal.mark(`audio:${mic ? 'on' : 'off'}`).catch(() => { /* noop */ });
+      } else {
+        // Out of the channel: what is wanted on entering.
+        audioOnRef.current = mic;
+        setAudioOn(mic);
+        Journal.mark(`audio:wanted:${mic ? 'on' : 'off'}`).catch(() => { /* noop */ });
+      }
+    }
+    if (listeningChanges) {
+      // Read at once by the drawer, below: the render comes later.
+      outputMutedRef.current = !listening;
+      setOutputMuted(!listening);
+      Journal.mark(listening ? 'output:on' : 'output:hushed').catch(() => { /* noop */ });
+    }
+    if (!micChanges && !listeningChanges) return;
+    noteHowItIsRef.current?.();
+    if (listeningChanges) cue(listening ? 'cue_output_on' : 'cue_output_off');
+    else if (s) cue(mic ? 'cue_audio_on' : 'cue_audio_off');
+  }, []);
+
   /** Puts the drawers away, without anybody waiting for it. */
   const saveHowItWas = useCallback(() => {
     AsyncStorage.setItem(HOW_IT_WAS_KEY, JSON.stringify(howItWas.current))
@@ -7584,6 +7621,7 @@ export default function App() {
           Journal.mark(`audio:${on ? 'on' : 'off'}`).catch(() => {});
           cue(on ? 'cue_audio_on' : 'cue_audio_off');
         }}
+        onSetVoice={setVoice}
         // Never with an argument: one would be taken for `quiet`.
         onToggleVideo={() => { sessionRef.current?.markHand('video'); onToggleVideo(); }}
         onSwitchCamera={() => {
