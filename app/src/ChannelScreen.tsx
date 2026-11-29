@@ -791,8 +791,8 @@ type Props = {
   /** the audio outputs really connected right now */
   audioRoutes: AudioRoute[];
   onToggleAudio: () => void;
-  /** the microphone and the listening, each to the state given: the microphone held down */
-  onSetVoice?: (mic: boolean, listening: boolean) => void;
+  /** the microphone held down: microphone and listening off, and back as they were (see voiceBoth in App) */
+  onVoiceBoth?: () => void;
   onToggleVideo: () => void;
   /** a camera operation under way: the video button waits, faded */
   cameraBusy?: boolean;
@@ -1981,10 +1981,9 @@ export default function ChannelScreen(props: Props) {
             under it was the wrong one. The output's own little button
             under the scale is gone into this one.
             Held down, the microphone takes the output along instead:
-            it changes as a touch would change it, and the output
-            follows - both off, or both back. The silence of a film
-            watched together, one gesture instead of two (a tester, 28
-            November). Undone, both go back to where they were. */}
+            both off, and held down again both back as they were - the
+            silence of a film watched together, one gesture instead of
+            two (a tester, 28 November). See voiceBoth in App. */}
         <CircleButton
           covered={covered}
           name={audioOn ? 'mic' : 'mic-off'}
@@ -1994,12 +1993,9 @@ export default function ChannelScreen(props: Props) {
           icon={<MicrophoneIcon off={!audioOn} {...(audioOn ? ON_LIGHT : {})} />}
           active={audioOn}
           onPress={press(onToggleAudio)}
-          onLongPress={props.onSetVoice
-            ? press(
-              () => props.onSetVoice?.(!audioOn, !audioOn),
-              () => props.onSetVoice?.(audioOn, !outputMuted),
-            )
-            : undefined}
+          // Undone after a closing cover by doing it again: the
+          // silence goes back to how things were.
+          onLongPress={props.onVoiceBoth ? press(props.onVoiceBoth) : undefined}
           longPressMs={VOICE_BOTH_MS}
         />
         <CircleButton

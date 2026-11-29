@@ -6056,7 +6056,7 @@ export default function App() {
 
   /**
    * The microphone and the listening together, each to the state given:
-   * the microphone held down (see the controls in ChannelScreen).
+   * see voiceBoth.
    *
    * The same as the two buttons touched one after the other, but for
    * the sound: two of them on top of each other said nothing clearly.
@@ -6090,6 +6090,47 @@ export default function App() {
     if (listeningChanges) cue(listening ? 'cue_output_on' : 'cue_output_off');
     else if (s) cue(mic ? 'cue_audio_on' : 'cue_audio_off');
   }, []);
+
+  /**
+   * How the microphone and the listening were before the microphone held
+   * down silenced them both: what the next long press puts back.
+   */
+  const silencedFrom = useRef<{ mic: boolean; listening: boolean } | null>(null);
+  // Gone with the channel: a silence of yesterday must not turn the
+  // microphone on today.
+  useEffect(() => { if (!inChannel) silencedFrom.current = null; }, [inChannel]);
+
+  /**
+   * The microphone held down (see the controls in ChannelScreen):
+   * silence both ways, and back.
+   *
+   * The first time, the microphone and the listening go off together,
+   * and how they were is kept. The second time they go back to it, even
+   * if one of them was touched in between: a word said during the film,
+   * and then everything as it was before it. Already put back by hand,
+   * it starts again: both off. Both off by hand, with nothing to go back
+   * to, both come back on.
+   */
+  const voiceBoth = useCallback(() => {
+    const s = inChannelRef.current ? sessionRef.current : null;
+    const now = {
+      mic: s ? s.isAudioEnabled() !== false : audioOnRef.current,
+      listening: !outputMutedRef.current,
+    };
+    const back = silencedFrom.current;
+    silencedFrom.current = null;
+    if (back && (back.mic !== now.mic || back.listening !== now.listening)) {
+      Journal.mark('voice-both:back').catch(() => { /* noop */ });
+      setVoice(back.mic, back.listening);
+    } else if (now.mic || now.listening) {
+      silencedFrom.current = now;
+      Journal.mark('voice-both:silence').catch(() => { /* noop */ });
+      setVoice(false, false);
+    } else {
+      Journal.mark('voice-both:on').catch(() => { /* noop */ });
+      setVoice(true, true);
+    }
+  }, [setVoice]);
 
   /** Puts the drawers away, without anybody waiting for it. */
   const saveHowItWas = useCallback(() => {
@@ -7621,7 +7662,7 @@ export default function App() {
           Journal.mark(`audio:${on ? 'on' : 'off'}`).catch(() => {});
           cue(on ? 'cue_audio_on' : 'cue_audio_off');
         }}
-        onSetVoice={setVoice}
+        onVoiceBoth={voiceBoth}
         // Never with an argument: one would be taken for `quiet`.
         onToggleVideo={() => { sessionRef.current?.markHand('video'); onToggleVideo(); }}
         onSwitchCamera={() => {
