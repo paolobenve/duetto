@@ -105,9 +105,27 @@ object Leveller {
     private val strength = Strength(-48f, 5f, 19.2f, -58f, 5f, 19.2f)
 
     private const val KNEE_DB = 10f
-    /** 5 ms let the first of a loud sound through whole (31 October) */
+    /*
+     * How fast it follows the voice. Android's engine works on blocks of
+     * about 10 ms, one every 5, and keeps the times it is given.
+     *
+     * It used to let go in 250 ms, and the gain then rose some 28 dB a
+     * second as soon as the voice paused: in half a second's pause the
+     * room over there came up 8 to 13 dB, to fall again at the next
+     * syllable, and the voice's own accents were squashed to a third -
+     * a voice that pumped (Paolo, 1 December). Letting go in a second,
+     * the room comes up a dB or two in such a pause, and only in a long
+     * silence, slowly, as far as before; three quarters of the accents
+     * are left, and a voice at a steady level comes out where it did.
+     * The price: after a loud laugh the voice stays lower for a second
+     * and more instead of a third.
+     *
+     * It still grips at once: at 30 ms the first syllable after a
+     * silence came out 5 dB over the others. All measured on the
+     * computer with Android's own code.
+     */
     private const val ATTACK_MS = 2f
-    private const val RELEASE_MS = 250f
+    private const val RELEASE_MS = 1000f
     /** under this the room between words, taken down rather than lifted */
     private const val GATE_DB = -60f
     private const val EXPANDER_RATIO = 2f
