@@ -194,9 +194,9 @@ object Calls {
      * not say when - a WhatsApp call is in the same mode as ours, and
      * ours came back seven seconds into it - so JavaScript says, when
      * the audio is given back to us; and DuettoConnection.watch, when
-     * the telephone's mode is left or another app's call is gone. The
-     * channel's output and volume come back with it (backFromHold,
-     * giveBack).
+     * the telephone's call is gone, its mode is left, another app's call
+     * is gone, or nothing at all was seen. The channel's output and
+     * volume come back with it (backFromHold, giveBack).
      */
     fun resume() {
         val c = connection ?: return
@@ -670,19 +670,37 @@ object Calls {
 class DuettoConnection : Connection() {
 
     /**
-     * The net for a telephone call: the phone seen "in a call" while ours
-     * is held, and then out of it, says the call ended. Android enters
-     * that mode a moment AFTER the hold - read at the hold itself, it was
-     * still ours, and the net was never cast - so it is watched all the
-     * hold long, and only a mode seen and then left counts. A WhatsApp
-     * call never enters it, and the net stays quiet there.
+     * The nets for the end of the call that took ours, read every half
+     * second all the hold long: Telecom never gives ours back by itself.
      *
-     * And a second net, for another app's call through telecom - Meet's:
-     * see otherAppGone.
+     * The telephone's call, as Telecom counts it (phoneCallNow): seen,
+     * and then gone for two readings, it is over. The "in a call" mode
+     * could not say it alone. The POCO enters it only when the call is
+     * answered: on 3 December a busy number was dialled and gone in two
+     * seconds, the mode ours all along, and the channel stayed held until
+     * it was left by hand. And Android 13, by its code, stays in it after
+     * the call. While a telephone call goes on nothing takes ours back:
+     * ours going active would put it on hold.
+     *
+     * The mode, which is all there is without the phone permission:
+     * "in a call" seen, and then left. Android enters it a moment AFTER
+     * the hold - read at the hold itself, it was still ours - so only a
+     * mode seen and then left counts. A WhatsApp call never enters it.
+     *
+     * Another app's call through telecom - Meet's: see otherAppGone.
+     *
+     * And nothing seen at all for NOTHING_SEEN_MS - no telephone call,
+     * no "in a call", no other app's: a telephone call over before the
+     * first reading. Only with the permission: without it a call still
+     * ringing out could not be told from none.
+     *
+     * What took ours back goes in the journal, before "resumed".
      */
     private val clock = Handler(Looper.getMainLooper())
-    private var clearReadings = 0
+    private var modeLeft = 0
     private var sawInCall = false
+    private var phoneGone = 0
+    private var sawPhone = false
     private var heldAt = 0L
     private val watch = object : Runnable {
         override fun run() {
@@ -690,20 +708,46 @@ class DuettoConnection : Connection() {
             val mode = Calls.appCtx?.getSystemService(AudioManager::class.java)?.mode
                 ?: AudioManager.MODE_IN_CALL
             if (mode == AudioManager.MODE_IN_CALL) sawInCall = true
-            clearReadings = if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) 0
-            else clearReadings + 1
-            if (sawInCall && clearReadings >= 2) {
-                Calls.resume()
+            modeLeft = if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) 0
+            else modeLeft + 1
+            val phone = phoneCallNow()
+            if (phone == true) sawPhone = true
+            phoneGone = if (phone == false) phoneGone + 1 else 0
+            val why = when {
+                phone == true -> null
+                sawPhone && phoneGone >= PHONE_GONE_READINGS -> "phone-call-gone"
+                sawInCall && modeLeft >= MODE_LEFT_READINGS -> "in-call-mode-left"
+                !sawInCall && otherAppGone() -> "other-app-gone"
+                phone == false && !sawPhone && !sawInCall && !otherAppSeen() &&
+                    SystemClock.uptimeMillis() - heldAt >= NOTHING_SEEN_MS -> "nothing-seen"
+                else -> null
+            }
+            if (why == null) {
+                clock.postDelayed(this, WATCH_MS)
                 return
             }
-            if (!sawInCall && otherAppGone()) {
-                Calls.appCtx?.let { Journal.sample(it, "call:other-app-gone") }
-                Calls.resume()
-                return
-            }
-            clock.postDelayed(this, 1000)
+            Calls.appCtx?.let { Journal.sample(it, "call:$why") }
+            Calls.resume()
         }
     }
+
+    /**
+     * A telephone call going on, as Telecom counts them: dialling,
+     * ringing, answered or on hold - not ours, nor WhatsApp's or Meet's,
+     * which are self-managed. Null when it cannot be told: without the
+     * phone permission.
+     */
+    private fun phoneCallNow(): Boolean? {
+        val ctx = Calls.appCtx ?: return null
+        if (ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            ctx.getSystemService(TelecomManager::class.java)?.isInManagedCall
+        } catch (_: Exception) { null }
+    }
+
+    /** Another app's call now, or come or gone during this hold. */
+    private fun otherAppSeen(): Boolean =
+        Calls.otherCallNow || Calls.otherCallSeenAt >= heldAt
 
     /**
      * Another app's call through telecom, ended: Meet's, Signal's.
@@ -725,6 +769,13 @@ class DuettoConnection : Connection() {
     }
 
     private companion object {
+        /** See watch: how often it reads, and how many readings say a call is over. */
+        const val WATCH_MS = 500L
+        const val PHONE_GONE_READINGS = 2
+        /** The mode's: a second or more, as when it was read once a second. */
+        const val MODE_LEFT_READINGS = 3
+        /** See watch. */
+        const val NOTHING_SEEN_MS = 10_000L
         /** See otherAppGone. */
         const val OTHER_GONE_MS = 5000L
         /** See backFromHold: the wait the app had, and the check after it. */
@@ -827,10 +878,12 @@ class DuettoConnection : Connection() {
         setOnHold()
         Calls.say("held")
         clock.removeCallbacks(watch)
-        clearReadings = 0
+        modeLeft = 0
         sawInCall = false
+        phoneGone = 0
+        sawPhone = false
         heldAt = SystemClock.uptimeMillis()
-        clock.postDelayed(watch, 1000)
+        clock.postDelayed(watch, WATCH_MS)
     }
 
     /** Where Android put the call's sound: told, so that the app can agree or not. */
