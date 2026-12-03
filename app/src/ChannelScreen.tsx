@@ -202,6 +202,20 @@ const SLIDE = LayoutAnimation.create(250, 'easeInEaseOut', 'opacity');
 const UNDO_COVER_MS = 700;
 /** a press shorter than this is not a finger */
 const MIN_PRESS_MS = 40;
+/**
+ * A press that begins this soon after another round button acted is
+ * part of the same touch, and does nothing.
+ *
+ * React Native gives a touch to the button under its first finger: a
+ * second finger put down meanwhile goes to that same button. But a hand
+ * can lift the first finger before the second lands, and then they are
+ * two touches. On the Edge, in the month to 3 December, two buttons 10
+ * to 20 mm apart - two fingers - acted in the same second five times:
+ * video and output, output and call, mic and output. It is Android's
+ * own time for joining two taps into a double tap. The same button
+ * counts too: output went on and off again within one second.
+ */
+const TOGETHER_MS = 300;
 
 /** The share of the strip given to the stretch below the phone's lowest step. */
 const BOTTOM_BAND = 0.18;
@@ -3043,6 +3057,9 @@ function PeerFace({ name, avatar, live }: { name: string; avatar: Avatar; live: 
   );
 }
 
+/** When a round button last acted (Date.now()), for all of them: see TOGETHER_MS. */
+const lastCommand = { at: 0 };
+
 /**
  * A round control, and the signature of the touch that pressed it.
  *
@@ -3054,7 +3071,8 @@ function PeerFace({ name, avatar, live }: { name: string; avatar: Avatar; live: 
  * this button. A finger leaves a recognisable signature - slightly
  * different coordinates every time, a contact of tens or hundreds of
  * milliseconds - which a synthetic touch or a ghost of the digitiser
- * do not have.
+ * do not have. And how long after the last command the touch began,
+ * to see the real gaps behind TOGETHER_MS.
  */
 function CircleButton(props: {
   /**
@@ -3086,10 +3104,13 @@ function CircleButton(props: {
     const x = Math.round(g?.x ?? -1);
     const y = Math.round(g?.y ?? -1);
     const held = g ? Date.now() - g.t : -1;
+    const gap = g && lastCommand.at ? g.t - lastCommand.at : -1;
     Journal.mark(
-      `command:${what} ${x},${y} after ${held}ms covered=${props.covered ? 'yes' : 'no'}`,
+      `command:${what} ${x},${y} after ${held}ms covered=${props.covered ? 'yes' : 'no'} gap=${gap}ms`,
     ).catch(() => { /* noop */ });
   };
+  /** Acted: the touches of the next TOGETHER_MS belong to this one. */
+  const acted = () => { lastCommand.at = Date.now(); };
 
   return (
     <TouchableOpacity
@@ -3109,15 +3130,21 @@ function CircleButton(props: {
           sign(`ignored:too-short:${props.name}`);
           return;
         }
+        // The second finger of a hand that came down on two buttons.
+        if (g && g.t >= lastCommand.at && g.t - lastCommand.at < TOGETHER_MS) {
+          sign(`ignored:too-close:${props.name}`);
+          return;
+        }
         if (props.busy) {
           sign(`ignored:busy:${props.name}`);
           return;
         }
         sign(props.name);
+        acted();
         props.onPress();
       }}
       onLongPress={props.onLongPress
-        ? () => { sign(`${props.name}-long`); props.onLongPress?.(); }
+        ? () => { sign(`${props.name}-long`); acted(); props.onLongPress?.(); }
         : undefined}
       delayLongPress={props.longPressMs ?? 350}
       disabled={props.disabled}
