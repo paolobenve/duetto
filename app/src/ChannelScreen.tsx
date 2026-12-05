@@ -776,6 +776,8 @@ type Props = {
   onHideTalkButton?: () => void;
   /** their voice heard here through our silence, right now */
   heardThrough?: boolean;
+  /** and they hear our answer meanwhile, if our microphone is on: see answerHeard in webrtc.ts */
+  answerHeard?: boolean;
   /** the voice levelled, and how hard, as the connection's settings say: see Leveller.kt */
   levelChoice?: LevelChoice;
   /** what the leveller is really doing: "on:engine", "off", "waiting", "failed:why" */
@@ -1944,11 +1946,13 @@ export default function ChannelScreen(props: Props) {
             }}
           />
         ) : null}
-        {/* And the other way: why a voice is heard with the listening off. */}
+        {/* And the other way: why a voice is heard with the listening
+            off - and, the microphone on, that ours is heard too. */}
         {props.heardThrough && outputMuted ? (
           <Text style={styles.heardThroughLine} numberOfLines={1} adjustsFontSizeToFit
             minimumFontScale={0.7}>
-            {t('channel.heardThrough', { who: peerName || t('channel.theOther') })}
+            {t(props.answerHeard && audioOn ? 'channel.heardThroughAnswer' : 'channel.heardThrough',
+              { who: peerName || t('channel.theOther') })}
           </Text>
         ) : null}
         {/* Different versions: it is said whatever one is doing, and

@@ -1521,6 +1521,8 @@ export default function App() {
   }>({ audio: true, video: false });
   /** their voice heard here through our listening turned off: see talkThrough in webrtc.ts */
   const [heardThrough, setHeardThrough] = useState(false);
+  /** and they hear our answer meanwhile, if our microphone is on: see answerHeard in webrtc.ts */
+  const [heardThroughAnswer, setHeardThroughAnswer] = useState(false);
   /**
    * Whether they have told us how they are yet.
    *
@@ -5545,7 +5547,7 @@ export default function App() {
         // Made again from scratch, as leaving and entering does: the
         // offering side rebuilds, the other asks it to.
         onSessionRenewWanted: (why) => { renewSessionRef.current?.(why); },
-        onHeardThrough: (on) => setHeardThrough(on),
+        onHeardThrough: (on, answer) => { setHeardThrough(on); setHeardThroughAnswer(answer); },
         onPeerState: (st) => {
           // The first state after meeting says how things stand, not
           // what changed: no cue for it, or every meeting would ring
@@ -7609,6 +7611,7 @@ export default function App() {
           ]);
         }}
         heardThrough={heardThrough}
+        answerHeard={heardThroughAnswer}
         levelChoice={levelWanted ? 'on' : 'off'}
         levellerState={levellerState}
         // The same setting as in the Settings, for this connection.

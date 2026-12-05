@@ -107,8 +107,12 @@ export type ChannelEvents = {
   onRemoteVideoFlowing?: () => void;
   /** the whole session should be renewed: see weighGrainyIncoming */
   onSessionRenewWanted?: (why: string) => void;
-  /** their voice heard through our silence, or no longer: see talkThrough */
-  onHeardThrough?: (on: boolean) => void;
+  /**
+   * Their voice heard through our silence, or no longer: see
+   * talkThrough. `answerHeard`: and they hear our answer meanwhile, as
+   * their app says - if our microphone is on, it goes to them.
+   */
+  onHeardThrough?: (on: boolean, answerHeard: boolean) => void;
 };
 
 export type VideoStats = {
@@ -524,6 +528,12 @@ export class ChannelSession {
   private talkThroughBeat: ReturnType<typeof setInterval> | null = null;
   /** theirs, through our silence: on while their word of it keeps coming */
   private heardThrough = false;
+  /**
+   * And our answer heard over there meanwhile: their app says it plays
+   * it while the finger is down. Our voice goes to them if our
+   * microphone is on: it is never opened from over there.
+   */
+  private answerHeard = false;
   private heardThroughLapse: ReturnType<typeof setTimeout> | null = null;
   /** the gain their voice would have with the listening on: the one heard through it */
   private throughGain = 1;
@@ -900,9 +910,12 @@ export class ChannelSession {
    * DTX - and a voice nobody was hearing went out whole: packets that
    * keep the radio awake for nothing. The sender is paused, not
    * emptied: no renegotiation, and it starts again at once.
+   *
+   * Their finger held down to talk through our silence is their
+   * listening, for that long: they hear our answer. See talkThrough.
    */
   private voiceWanted(): boolean {
-    return this.micLive() && (this.peerHears || this.talkingThrough);
+    return this.micLive() && (this.peerHears || this.talkingThrough || this.answerHeard);
   }
 
   /** The microphone's track open: wanted, or held down to talk through. */
@@ -1598,7 +1611,7 @@ export class ChannelSession {
     }
 
     if (msg.kind === 'talkThrough') {
-      this.hearThrough(msg.on === true);
+      this.hearThrough(msg.on === true, msg.hears === true);
       return;
     }
 
@@ -3665,9 +3678,11 @@ export class ChannelSession {
 
   private applyGain() {
     const tracks = this.remoteStream?.getAudioTracks?.() ?? [];
-    // Their voice through our silence: at the level the listening on
-    // would give it, no louder.
-    const base = this.peerGain === 0 && this.heardThrough ? this.throughGain : this.peerGain;
+    // Their voice through our silence - talking to us, or answering
+    // while we talk through theirs: at the level the listening on would
+    // give it, no louder.
+    const base = this.peerGain === 0 && (this.heardThrough || this.talkingThrough)
+      ? this.throughGain : this.peerGain;
     const gain = this.hushed ? 0 : this.ducked ? base * 0.25 : base;
     // Over the maximum, with the leveller off, its limiter alone takes
     // the level: on the track WebRTC would cut what goes past full
@@ -3697,6 +3712,13 @@ export class ChannelSession {
    * word lost on the way, or a finger that never came up because the
    * app went, closes it by itself over there.
    *
+   * And their answer is heard here meanwhile, at the level our
+   * listening on would give it: with both listenings off, both had to
+   * hold the button in turn, or turn the listening on to hear the answer
+   * and off again (the same tester, 3 December). It comes only if their
+   * microphone is on: a button held here never opens it over there.
+   * `hears` tells their app, which otherwise keeps the voice to itself.
+   *
    * Their listening is not touched: it stays off, and says so.
    */
   talkThrough(on: boolean) {
@@ -3705,8 +3727,9 @@ export class ChannelSession {
     const track = this.localStream?.getAudioTracks()[0];
     if (track) track.enabled = this.micLive();
     this.applyAudioQuality();
+    this.applyGain();
     if (this.talkThroughBeat) { clearInterval(this.talkThroughBeat); this.talkThroughBeat = null; }
-    const say = () => this.signaling.sendSignal({ kind: 'talkThrough', on });
+    const say = () => this.signaling.sendSignal({ kind: 'talkThrough', on, hears: true });
     say();
     if (on) this.talkThroughBeat = setInterval(say, TALK_THROUGH_EVERY_MS);
     Journal.mark(`talk-through:${on ? 'on' : 'off'}`).catch(() => { /* noop */ });
@@ -3730,16 +3753,23 @@ export class ChannelSession {
     this.broadcastState();
   }
 
-  /** Their voice through our silence, while their word of it keeps coming. */
-  private hearThrough(on: boolean) {
+  /**
+   * Their voice through our silence, while their word of it keeps
+   * coming; and ours to them meanwhile, if they say they hear it.
+   */
+  private hearThrough(on: boolean, hears = false) {
     if (this.heardThroughLapse) { clearTimeout(this.heardThroughLapse); this.heardThroughLapse = null; }
     const now = on && this.throughAllowed;
     if (now) this.heardThroughLapse = setTimeout(() => this.hearThrough(false), TALK_THROUGH_LAPSE_MS);
-    if (now === this.heardThrough) return;
+    const answer = now && hears;
+    if (now === this.heardThrough && answer === this.answerHeard) return;
     this.heardThrough = now;
+    this.answerHeard = answer;
     this.applyGain();
-    this.events.onHeardThrough?.(now);
-    Journal.mark(`heard-through:${now ? 'on' : 'off'}`).catch(() => { /* noop */ });
+    this.applyAudioQuality();
+    this.events.onHeardThrough?.(now, answer);
+    Journal.mark(`heard-through:${!now ? 'off' : answer ? 'on:answer-heard' : 'on'}`)
+      .catch(() => { /* noop */ });
   }
 
   /** Whether the microphone has been opened. False while waiting. */

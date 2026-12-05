@@ -559,8 +559,9 @@ export type DuoConfig = {
   alertLevel: AlertLevel;
   /**
    * Whether the other person may talk through our listening turned
-   * off, holding a button down: see talkThrough in webrtc.ts. On by
-   * default, like their calls, which get through it too.
+   * off, holding a button down, and hear our answer meanwhile if our
+   * microphone is on: see talkThrough in webrtc.ts. On by default, like
+   * their calls, which get through it too.
    */
   talkThrough: boolean;
   /**

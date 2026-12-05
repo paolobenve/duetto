@@ -180,7 +180,9 @@ export type SignalMessage =
   // A finger held down over there to talk through our silence: heard
   // while it keeps coming, every two seconds. See talkThrough in
   // webrtc.ts. An older app does not know it and stays silent.
-  | { kind: 'talkThrough'; on: boolean };
+  // `hears`: our answer is heard over there meanwhile - missing from an
+  // older app, which does not play it.
+  | { kind: 'talkThrough'; on: boolean; hears?: boolean };
 
 export type PairMessage =
   // From a link with its secret (see pairing.ts): `linked` says the
