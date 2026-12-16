@@ -313,6 +313,14 @@ const STARVED_KBPS = 100;
 /** a round trip this long is the road choking, not the decoder: the cure waits longer */
 const STARVED_CHOKED_RTT_MS = 500;
 const STARVED_CHOKED_MS = 30_000;
+/**
+ * Drawn at under this share of the frames the other side says it sends,
+ * with a little loss on the road: the cure all the same, after a longer
+ * wait. See weighStalledDecoder.
+ */
+const DECODER_LOSSY_SHARE = 0.25;
+const DECODER_LOSSY_MAX_PCT = 5;
+const DECODER_LOSSY_MS = 15_000;
 /** our frames a second are said again in the state when they move by this many */
 const SENT_FPS_STEP = 5;
 /** the incoming video turned off or on: the answer waited for so long at most */
@@ -2707,6 +2715,18 @@ export class ChannelSession {
    * cannot make a choked road carry more; the road often clears by
    * itself. With a round trip of half a second or more, the cure waits
    * 30 seconds, and comes then if the picture is still black.
+   *
+   * And with a little loss on the road. On 16 December, at 7:13, the
+   * POCO drew the edge's 25 frames a second at 1 and 2 for nearly two
+   * minutes, 1.2 to 2.5 Mbit/s coming in, 2 to 4% of the video lost and
+   * the round trip short; the cure above wants under 1% lost, and the
+   * journal said so three times (behind-no-cure:loss=...). Leaving and
+   * entering put it right at once, the same loss going on: 25 a second.
+   * Such a loss takes a frame now and then, not 23 of 25. Under a
+   * quarter of the frames sent, up to 5% lost and a round trip under
+   * 200 ms, the cure comes too, after 15 seconds instead of 8; in the
+   * month before, the journals held 25 cures kept back by the loss alone,
+   * nine of them under 5% with a short round trip.
    */
   private stalledDecoderSince = 0;
   /** the wait for a choked road written in the journal, once an episode */
@@ -2736,16 +2756,21 @@ export class ChannelSession {
       && pic !== null && pic.kbps !== null && pic.kbps * 1000 >= ceiling * DECODER_BUSY_SHARE
       && behind
       && lossPct !== null && lossPct < 1 && rttMs !== null && rttMs < 200;
+    const lossy = !stuck && this.peerVideoDeclared && this.localWatching
+      && now - this.linkedAt > GRAINY_AFTER_LINK_MS
+      && pic !== null && pic.kbps !== null && pic.kbps * 1000 >= ceiling * DECODER_BUSY_SHARE
+      && sent !== null && sent > 0 && pic.fps < sent * DECODER_LOSSY_SHARE
+      && lossPct !== null && lossPct < DECODER_LOSSY_MAX_PCT && rttMs !== null && rttMs < 200;
     // No condition on the road here: a lossy one is exactly when it came.
     const starved = this.peerVideoDeclared && this.localWatching
       && now - this.linkedAt > GRAINY_AFTER_LINK_MS
       && pic !== null && pic.kbps !== null && pic.kbps >= STARVED_KBPS
       && pic.fps <= STARVED_FPS && (arriving === null || arriving <= STARVED_FPS)
       && sent !== 0;
-    this.weighUncured(pic, behind, stuck || starved, rttMs, lossPct, ceiling, now);
-    if (!stuck && !starved) { this.stalledDecoderSince = 0; this.chokedTold = false; return; }
+    this.weighUncured(pic, behind, stuck || starved || lossy, rttMs, lossPct, ceiling, now);
+    if (!stuck && !starved && !lossy) { this.stalledDecoderSince = 0; this.chokedTold = false; return; }
     if (!this.stalledDecoderSince) { this.stalledDecoderSince = now; return; }
-    const choked = !stuck && rttMs !== null && rttMs >= STARVED_CHOKED_RTT_MS;
+    const choked = !stuck && !lossy && rttMs !== null && rttMs >= STARVED_CHOKED_RTT_MS;
     const waited = now - this.stalledDecoderSince;
     if (choked && waited >= DECODER_STALLED_MS && waited < STARVED_CHOKED_MS) {
       if (!this.chokedTold) {
@@ -2754,12 +2779,14 @@ export class ChannelSession {
       }
       return;
     }
-    if (waited < DECODER_STALLED_MS) return;
+    if (waited < (stuck || starved ? DECODER_STALLED_MS : DECODER_LOSSY_MS)) return;
     this.stalledDecoderSince = 0;
     this.chokedTold = false;
     const of = (arriving !== null ? `/${arriving}` : '') + (sent !== null ? `/${sent}` : '');
     // The same ladder of cures in the app: the prefix is what it reads.
-    const kind = stuck ? 'decoder-stalled' : 'decoder-stalled:starved';
+    const kind = stuck ? 'decoder-stalled'
+      : starved ? 'decoder-stalled:starved'
+      : `decoder-stalled:lossy=${lossPct}`;
     this.events.onSessionRenewWanted?.(`${kind}:${pic!.w}x${pic!.h}@${pic!.fps}${of}:${pic!.kbps}k`);
   }
 
