@@ -321,6 +321,23 @@ const STARVED_CHOKED_MS = 30_000;
 const DECODER_LOSSY_SHARE = 0.25;
 const DECODER_LOSSY_MAX_PCT = 5;
 const DECODER_LOSSY_MS = 15_000;
+/**
+ * What the receiver of their picture counts as it goes: the requests it
+ * sent back (lost packets again, a whole frame), the frames thrown away,
+ * the whole frames decoded, the freezes; and which decoder and codec.
+ * See watchDecoderCounts.
+ */
+interface InboundCounts {
+  nack: number | null; pli: number | null; fir: number | null;
+  dropped: number | null; keys: number | null;
+  lost: number | null; got: number | null;
+  freezes: number | null; freezeS: number | null;
+  received: number | null; decoded: number | null;
+  impl: string; codec: string;
+}
+/** a slow picture's counters, written every so often while it lasts, so many times at most */
+const DECODER_COUNTS_EVERY_MS = 8_000;
+const DECODER_COUNTS_MAX = 6;
 /** our frames a second are said again in the state when they move by this many */
 const SENT_FPS_STEP = 5;
 /** the incoming video turned off or on: the answer waited for so long at most */
@@ -440,6 +457,13 @@ export class ChannelSession {
   private lastInboundFrames: { ts: number; frames: number } | null = null;
   /** the frames decoded of their picture, as the last reading counted them: see renewIncomingVideo */
   private framesDecodedIn: number | null = null;
+  /** the incoming video's counters at the last reading: see watchDecoderCounts */
+  private inboundCounts: InboundCounts | null = null;
+  /** the same at the start of the stretch now being counted, and when */
+  private countsFrom: InboundCounts | null = null;
+  private countsFromAt = 0;
+  /** the stretches of the slow picture now going on already written */
+  private countsTold = 0;
   private renewingVideo = false;
   /**
    * When bytes from the other side last landed here, by the clock of
@@ -2202,7 +2226,11 @@ export class ChannelSession {
       };
       let packetsOut = '';
       let packetsIn = '';
+      /** the codecs of the report, by id: the incoming video's is named after the loop */
+      const codecs = new Map<string, string>();
+      const incoming: { counts: InboundCounts | null; codecId: string } = { counts: null, codecId: '' };
       stats.forEach((r: any) => {
+        if (r.type === 'codec' && r.id) codecs.set(String(r.id), String(r.mimeType ?? ''));
         if (r.kind === 'audio' && typeof r.totalAudioEnergy === 'number'
           && typeof r.totalSamplesDuration === 'number') {
           if (r.type === 'media-source') energy.mic = [r.totalAudioEnergy, r.totalSamplesDuration];
@@ -2289,6 +2317,16 @@ export class ChannelSession {
           if (Number.isFinite(frames)) this.lastInboundFrames = { ts: r.timestamp, frames };
           const decoded = Number(r.framesDecoded);
           if (Number.isFinite(decoded)) this.framesDecodedIn = decoded;
+          const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+          incoming.counts = {
+            nack: num(r.nackCount), pli: num(r.pliCount), fir: num(r.firCount),
+            dropped: num(r.framesDropped), keys: num(r.keyFramesDecoded),
+            lost: num(r.packetsLost), got: num(r.packetsReceived),
+            freezes: num(r.freezeCount), freezeS: num(r.totalFreezesDuration),
+            received: num(r.framesReceived), decoded: num(r.framesDecoded),
+            impl: String(r.decoderImplementation ?? ''), codec: '',
+          };
+          incoming.codecId = String(r.codecId ?? '');
           out.in = {
             w: r.frameWidth ?? 0,
             h: r.frameHeight ?? 0,
@@ -2299,6 +2337,10 @@ export class ChannelSession {
           this.lastInbound = { ts: r.timestamp, bytes: r.bytesReceived };
         }
       });
+      if (incoming.counts) {
+        incoming.counts.codec = (codecs.get(incoming.codecId) ?? '').replace(/^video\//, '');
+      }
+      this.inboundCounts = incoming.counts;
 
       /**
        * The encoder standing still with the video on: black over there -
@@ -2768,6 +2810,11 @@ export class ChannelSession {
       && pic.fps <= STARVED_FPS && (arriving === null || arriving <= STARVED_FPS)
       && sent !== 0;
     this.weighUncured(pic, behind, stuck || starved || lossy, rttMs, lossPct, ceiling, now);
+    const slow = this.peerVideoDeclared && this.localWatching
+      && pic !== null && pic.kbps !== null
+      && pic.kbps * 1000 >= ceiling * DECODER_BUSY_SHARE && pic.fps < DECODER_ARRIVING_FPS
+      && !(sent !== null && pic.fps >= sent * DECODER_BEHIND_SHARE);
+    this.watchDecoderCounts(stuck || starved || lossy || slow, pic, now);
     if (!stuck && !starved && !lossy) { this.stalledDecoderSince = 0; this.chokedTold = false; return; }
     if (!this.stalledDecoderSince) { this.stalledDecoderSince = now; return; }
     const choked = !stuck && !lossy && rttMs !== null && rttMs >= STARVED_CHOKED_RTT_MS;
@@ -2788,6 +2835,49 @@ export class ChannelSession {
       : starved ? 'decoder-stalled:starved'
       : `decoder-stalled:lossy=${lossPct}`;
     this.events.onSessionRenewWanted?.(`${kind}:${pic!.w}x${pic!.h}@${pic!.fps}${of}:${pic!.kbps}k`);
+  }
+
+  /**
+   * A picture drawn slow: what the receiver counted meanwhile.
+   *
+   * On 16 December the POCO drew the edge's 25 frames a second at 1 and
+   * 2, the data arriving in full: lost packets never asked again, a
+   * decoder gone wrong, or a link badly agreed when the two videos came
+   * on - the journal could not tell which. Every 8 seconds of such a
+   * picture, up to 6 times, the counters' growth over those seconds:
+   * NACKs and PLIs/FIRs sent back, frames dropped, whole frames decoded,
+   * packets lost and received, freezes; then the frames received and
+   * decoded, and which decoder and codec. A count going down is a new
+   * link, and starts the stretch again.
+   */
+  private watchDecoderCounts(
+    ill: boolean, pic: { w: number; h: number; fps: number; kbps: number | null } | null, now: number,
+  ) {
+    const at = this.inboundCounts;
+    if (!ill || !at) { this.countsFrom = null; this.countsTold = 0; return; }
+    const from = this.countsFrom;
+    const diff = (a: number | null, b: number | null) => (a !== null && b !== null ? a - b : null);
+    const keys: (keyof InboundCounts)[] = ['nack', 'pli', 'fir', 'dropped', 'keys', 'lost', 'got',
+      'freezes', 'freezeS', 'received', 'decoded'];
+    const back = from !== null
+      && keys.some((k) => { const d = diff(at[k] as number | null, from[k] as number | null); return d !== null && d < 0; });
+    if (!from || back) { this.countsFrom = { ...at }; this.countsFromAt = now; return; }
+    if (now - this.countsFromAt < DECODER_COUNTS_EVERY_MS || this.countsTold >= DECODER_COUNTS_MAX) return;
+    const d = (k: keyof InboundCounts) => {
+      const v = diff(at[k] as number | null, from[k] as number | null);
+      return v === null ? '?' : String(Math.round(v * 10) / 10);
+    };
+    const secs = Math.round((now - this.countsFromAt) / 1000);
+    this.countsFrom = { ...at };
+    this.countsFromAt = now;
+    this.countsTold += 1;
+    Journal.mark(`decoder:counts:${secs}s`
+      + `:nack=${d('nack')},pli=${d('pli')},fir=${d('fir')},drop=${d('dropped')},keys=${d('keys')}`
+      + `,lost=${d('lost')}/${d('got')},freeze=${d('freezes')}/${d('freezeS')}s`
+      + `,frames=${d('received')}/${d('decoded')}`
+      + `:${at.codec || '?'}:${at.impl || '?'}`
+      + (pic ? `:${pic.w}x${pic.h}@${pic.fps}:${pic.kbps ?? '?'}k` : ''))
+      .catch(() => { /* noop */ });
   }
 
   /**
