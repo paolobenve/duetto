@@ -354,6 +354,23 @@ const BALANCE_STEP = 0.7;
 /** No balancing for this long after a link made again: see balanceHoldUntil. */
 const BALANCE_HOLD_MS = 120_000;
 const BALANCE_FLOOR = 200_000;
+/**
+ * The ceiling on our outgoing video while the link goes through the
+ * relay, stepping down with the time spent there: none for the first
+ * ten minutes, then these. The voice is never touched.
+ *
+ * Every byte through the relay passes twice through our server, in and
+ * out. A conversation does not need four megabits to be seen well, and
+ * in December the relay carried 7.6 GB a week for one pair and 4.3
+ * Mbit/s for an hour for another, from Asia. Five hundred kilobits is
+ * a good 540p, and a road that only has the relay keeps it all day.
+ * Leaving the relay takes the ceiling away at once.
+ */
+const RELAY_CAP_STEPS: readonly { afterMs: number; bps: number }[] = [
+  { afterMs: 10 * 60_000, bps: 1_200_000 },
+  { afterMs: 30 * 60_000, bps: 800_000 },
+  { afterMs: 60 * 60_000, bps: 500_000 },
+];
 
 const AUDIO_PLAIN = 32000;
 const AUDIO_RICH = 64000;
@@ -2187,6 +2204,7 @@ export class ChannelSession {
         // Written down when it changes: a "connecting" out of the blue
         // is read the day after only if the road before it is known.
         const road = `${out.path}${out.relayLeg ? '/' + out.relayLeg : ''}`;
+        this.weighRelay(out.path === 'relay');
         if (road !== this.lastRoad) {
           this.lastRoad = road;
           // A new road counts from its own zero.
@@ -2937,6 +2955,41 @@ export class ChannelSession {
 
   /** The balancing ceiling on the outgoing video, in bit/s; null = none. */
   private balanceCap: number | null = null;
+  /** The relay's ceiling on the outgoing video, in bit/s; null = none. See RELAY_CAP_STEPS. */
+  private relayCap: number | null = null;
+  /** since when the road is the relay, 0 while it is not */
+  private relaySince = 0;
+
+  /** The ceiling the outgoing video is held under: the profile's, the balancing's, the relay's. */
+  private videoCeiling(profile: { maxBitrate: number }): number {
+    return Math.min(
+      profile.maxBitrate, this.balanceCap ?? Infinity, this.relayCap ?? Infinity,
+    );
+  }
+
+  /**
+   * The time on the relay, weighed at every reading of the road: see
+   * RELAY_CAP_STEPS. The clock is not reset by a link made again on the
+   * same relay - that would give ten free minutes at every cure - only
+   * by a road that is not the relay.
+   */
+  private weighRelay(onRelay: boolean) {
+    const now = Date.now();
+    if (!onRelay) this.relaySince = 0;
+    else if (!this.relaySince) this.relaySince = now;
+    let cap: number | null = null;
+    if (this.relaySince) {
+      for (const step of RELAY_CAP_STEPS) {
+        if (now - this.relaySince >= step.afterMs) cap = step.bps;
+      }
+    }
+    if (cap === this.relayCap) return;
+    this.relayCap = cap;
+    log('relay:', cap === null ? 'ceiling gone' : `${Math.round(cap / 1000)} kbit/s ceiling on the video`);
+    Journal.mark(cap === null ? 'relay-cap:none' : `relay-cap:${Math.round(cap / 1000)}k`)
+      .catch(() => { /* noop */ });
+    this.applyBalance();
+  }
   /**
    * No balancing until then: the two minutes after a link made again.
    *
@@ -2998,7 +3051,7 @@ export class ChannelSession {
       this.lopsidedTicks += 1;
       if (this.lopsidedTicks < BALANCE_TICKS) return;
       this.lopsidedTicks = 0;
-      const from = this.balanceCap ?? profile.maxBitrate;
+      const from = this.balanceCap ?? this.videoCeiling(profile);
       const next = Math.max(Math.round(from * BALANCE_STEP), BALANCE_FLOOR);
       if (next >= from) return; // already at the floor
       this.balanceCap = next;
@@ -3027,7 +3080,7 @@ export class ChannelSession {
     this.evenTicks = 0;
   }
 
-  /** Writes the balancing ceiling onto the live sender. */
+  /** Writes the ceilings - balancing and relay - onto the live sender. */
   private async applyBalance() {
     const sender = this.videoSender;
     if (!sender) return;
@@ -3037,9 +3090,7 @@ export class ChannelSession {
       if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
         params.encodings = [{}];
       }
-      params.encodings[0].maxBitrate = Math.min(
-        profile.maxBitrate, this.balanceCap ?? profile.maxBitrate,
-      );
+      params.encodings[0].maxBitrate = this.videoCeiling(profile);
       await sender.setParameters(params);
     } catch (e) {
       log('balance: cannot write the ceiling:', String(e));
@@ -3374,9 +3425,7 @@ export class ChannelSession {
       params.encodings[0].scaleResolutionDownBy = 1;
       // The balancing ceiling holds across a change of profile: the
       // imbalance it answers did not change with the setting.
-      params.encodings[0].maxBitrate = Math.min(
-        profile.maxBitrate, this.balanceCap ?? profile.maxBitrate,
-      );
+      params.encodings[0].maxBitrate = this.videoCeiling(profile);
       await sender.setParameters(params);
       if (sender !== this.videoSender) {
         log('parameters written on the live sender, not the remembered one');
