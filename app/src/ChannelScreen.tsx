@@ -281,10 +281,11 @@ function VolumeScale(p: {
       setDragging(null);
     }
   }, [p.level]);
-  // Hushed, no figure - neither "muted" nor a grey one: the output's
-  // button is crossed out. A space keeps the line, so that the scale
-  // does not move under the finger.
-  const figure = p.muted ? '\u00a0' : `${Math.round(loudness(shown))}`;
+  // Hushed, the figure stays: it is the level the output comes back
+  // to, and it is what a long press opens all the volumes from. Left
+  // blank (10 October to 19 December) it took the long press away with
+  // it - a space is no place to hold a finger on.
+  const figure = `${Math.round(loudness(shown))}`;
   const phone = up(p.phone);
   const level = up(shown);
   /** the cursor's place, for the finger's handlers, which are made once */
@@ -401,11 +402,9 @@ function VolumeScale(p: {
           beside the figure, smaller: on a line of its own it read as a
           number broken in two. */}
       <Pressable onLongPress={p.onFigureLong} delayLongPress={500}>
-        <Text
-          style={[styles.scaleFigure, styles.scaleFigureLine, p.muted ? styles.scaleFigureMuted : null]}
-          numberOfLines={1}>
+        <Text style={[styles.scaleFigure, styles.scaleFigureLine]} numberOfLines={1}>
           {figure}
-          {p.muted ? null : <Text style={styles.scaleUnitInline}>%</Text>}
+          <Text style={styles.scaleUnitInline}>%</Text>
         </Text>
       </Pressable>
       <View
@@ -3353,7 +3352,6 @@ const styles = StyleSheet.create({
   },
   scaleBox: { flex: 1, alignItems: 'center', width: 72 },
   scaleFigure: { color: '#7cc4ff', fontSize: 19, fontWeight: '800', lineHeight: 22 },
-  scaleFigureMuted: { color: '#ffb454', fontSize: 13, fontWeight: '700', lineHeight: 22 },
   scaleFigureLine: { marginBottom: 6 },
   scaleUnitInline: { color: '#9fb4c8', fontSize: 12, fontWeight: '700' },
   scaleTrack: { flex: 1, width: 72, alignItems: 'center', marginTop: 2, marginBottom: 20 },
