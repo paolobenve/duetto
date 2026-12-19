@@ -623,6 +623,8 @@ export class ChannelSession {
   private lastFramesEncoded = 0;
   /** the road last written in the journal: relay, direct, local */
   private lastRoad = '';
+  /** when this side last restarted ICE, 0 if never: see iceRestartAge */
+  private iceRestartedAt = 0;
   private stalledSince = 0;
   /** how many times the channel has been put right for a still encoder */
   private stallCures = 0;
@@ -1788,9 +1790,15 @@ export class ChannelSession {
    * nobody noticing. Only the offering side can do it; the other one
    * can only ask.
    */
+  /** How long since this side last restarted ICE; Infinity if never on this link. */
+  iceRestartAge(): number {
+    return this.iceRestartedAt ? Date.now() - this.iceRestartedAt : Infinity;
+  }
+
   async restartIce(): Promise<boolean> {
     const pc: any = this.pc;
     if (!pc || this.polite) return false;
+    this.iceRestartedAt = Date.now();
     try {
       if (typeof pc.restartIce === 'function') {
         this.restartAskedAt = Date.now();

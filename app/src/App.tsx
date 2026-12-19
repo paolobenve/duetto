@@ -132,6 +132,14 @@ const DEATH_TOLD_KEY = 'duetto.death.told';
 const FLOWING_REBUILD_GAP_MS = 10_000;
 /** A return of the other side to the server, given this long before the link is rebuilt. */
 const PEER_BACK_WAIT_MS = 4_000;
+/**
+ * While the link goes through the relay, the direct road is looked for
+ * again after these waits, one after the other; then every ten minutes
+ * for as long as the relay stays. See the effect that uses them.
+ */
+const RELAY_RETRY_MS = [10_000, 60_000, 3 * 60_000, 10 * 60_000];
+/** A direct road that held this long: the next relay starts its tries from the first. */
+const DIRECT_HELD_MS = 5 * 60_000;
 /** the video button waits at most this long, on coming in: see videoSettling */
 const VIDEO_SETTLE_MAX_MS = 15_000;
 /** A session renewed in place at most this often: see renewSession. */
@@ -1775,8 +1783,12 @@ export default function App() {
   const signalingWasDown = useRef(false);
   /** their video was already there: so the view is not recreated for nothing */
   const hadRemoteVideo = useRef(false);
-  /** a better road has already been tried on this link */
-  const relayRetried = useRef(false);
+  /** how many times a better road has been looked for, since the last change of network */
+  const relayTries = useRef(0);
+  /** when the last look happened - or, before the first, when the relay began */
+  const relayTriedAt = useRef(0);
+  /** since when the road has been direct, 0 while it is not */
+  const directSince = useRef(0);
 
   const clearRecovery = useCallback(() => {
     if (softTimer.current) { clearTimeout(softTimer.current); softTimer.current = null; }
@@ -3493,8 +3505,8 @@ export default function App() {
             && (sessionRef.current?.isPeerHealthy() ?? false)
             && !sessionRef.current?.isStalled()) return;
         // A new network is the one moment a direct road may have
-        // appeared: the escape from the relay earns a fresh try.
-        relayRetried.current = false;
+        // appeared: the escape from the relay starts its tries afresh.
+        relayTries.current = 0;
         recoveryBegunAt.current = Date.now();
         /**
          * A new network: a change of road, not a rebuild. Making the link
@@ -3868,45 +3880,76 @@ export default function App() {
   }, [peerPresent, sendJournal, cfg?.diagnostics]);
 
   /**
-   * If we are going through the relay, the direct road is tried once.
+   * While we are going through the relay, the direct road is looked for
+   * again, and again.
    *
    * ICE does not go back on its own: once it has chosen a road that
    * works it never reconsiders, not even when a far better one appears
    * - coming back onto wifi the link went on bouncing off the server
    * for ever. A renegotiation gathers the candidates again and has the
-   * pairs re-scored: if the local one is there, it wins on priority.
+   * pairs re-scored: if the direct one is there, it wins on priority.
    *
-   * Once per link: if the relay stays even so, it means there is
-   * nothing better, and insisting would cost interruptions.
+   * It used to be tried ONCE per link, eight seconds in, on a
+   * JavaScript timer. In December the POCO and the Edge, both on wifi,
+   * spent nine hours out of twenty-five on the relay: a hole in the
+   * wifi of a few seconds moves the link onto the TLS relay - TCP rides
+   * out the hole, the direct pair does not - and from there the one try
+   * came too early (four out of seven found nothing, the direct road
+   * came back by itself twenty to seventy minutes later) or was skipped
+   * as late (three out of seven: the app was in the background, where
+   * the timer sleeps, and the link stayed on the server five hours).
+   * Several gigabytes a week through the server, for nothing.
+   *
+   * So: tries after RELAY_RETRY_MS, then every ten minutes. The first
+   * goes on a timer, as before; all of them also on the heartbeat,
+   * which rings with the screen off too. A restart of ICE does not cut
+   * anything: the old road carries the voice until the new one is
+   * chosen. The count starts again from the first only after a change
+   * of network, or after a direct road that held five minutes - a link
+   * that keeps falling back is not chased every ten seconds.
+   *
+   * Both sides count, and both act: the offering side restarts ICE,
+   * the other asks it to (why 'relay'). The asking is what makes the
+   * tries happen with an older build on the offering side; with both
+   * on this one, the offering side lets go of a request arriving within
+   * a minute of a restart of its own - same moment, same thing.
    */
   useEffect(() => {
-    // The mark is NOT cleared here. Clearing it at every exit from
-    // "connected" set off a loop: the attempt interrupts the
-    // connection, the interruption re-enables the attempt, and from
-    // outside one saw "link interrupted" every ten seconds for ever. It
-    // is only tried again after a real change of network - see
-    // `onJoined`.
     if (connState !== 'connected') return;
-    if (videoStats.path !== 'relay' || relayRetried.current) return;
-    // A JS timer sleeps while the app is not in front, and fires when
-    // it comes back: a retry that lands minutes late is not a search
-    // for a better road, it is a "connecting" out of the blue at the
-    // very moment the person opens the app to talk. Late, it is skipped.
-    const setAt = Date.now();
-    const t = setTimeout(() => {
-      if (!inChannelRef.current || !peerActiveRef.current) return;
-      relayRetried.current = true;
-      const late = Date.now() - setAt > 15_000;
-      Journal.mark(late ? 'relay-retry:late' : 'relay-retry').catch(() => { /* noop */ });
-      if (late) return;
-      rtcLog('going through the relay: looking for a direct road');
+    if (videoStats.path !== 'relay') {
+      if (videoStats.path && !directSince.current) directSince.current = Date.now();
+      return;
+    }
+    const now = Date.now();
+    if (directSince.current && now - directSince.current >= DIRECT_HELD_MS) relayTries.current = 0;
+    directSince.current = 0;
+    relayTriedAt.current = now;
+    let alive = true;
+    const look = (from: 'timer' | 'beat') => {
+      if (!alive || !inChannelRef.current || !peerActiveRef.current) return;
+      const at = Date.now();
+      const wait = RELAY_RETRY_MS[Math.min(relayTries.current, RELAY_RETRY_MS.length - 1)];
+      const since = at - relayTriedAt.current;
+      if (since < wait) return;
+      // A JavaScript timer sleeps while the app is not in front and
+      // fires when it comes back: a try landing then is not a search
+      // for a better road, it is a "connecting" out of the blue at the
+      // very moment the person opens the app to talk. Late, the timer
+      // leaves it to the heartbeat.
+      if (from === 'timer' && since - wait > 15_000) return;
+      relayTries.current += 1;
+      relayTriedAt.current = at;
+      Journal.mark(`relay-retry:${relayTries.current}:${from}`).catch(() => { /* noop */ });
+      rtcLog('going through the relay: looking for a direct road, try', relayTries.current);
       if (politeRef.current) {
-        signalingRef.current?.sendSignal({ kind: 'renegotiate', road: true });
+        signalingRef.current?.sendSignal({ kind: 'renegotiate', road: true, why: 'relay' });
       } else {
         sessionRef.current?.restartIce();
       }
-    }, 8000);
-    return () => clearTimeout(t);
+    };
+    const first = setTimeout(() => look('timer'), RELAY_RETRY_MS[0]);
+    const beat = Heartbeat.subscribe(() => look('beat'));
+    return () => { alive = false; clearTimeout(first); beat(); };
   }, [connState, videoStats.path]);
 
   // Which profile the interface is REALLY showing: it tells "it did not
@@ -4493,7 +4536,7 @@ export default function App() {
             // Only a real change of network makes looking for a direct
             // road worthwhile: it is the one moment when one that was
             // not there before may have appeared.
-            if (afterOutage) relayRetried.current = false;
+            if (afterOutage) relayTries.current = 0;
             // The role CANNOT depend on who comes in first: the
             // connection reattaches at every change of network, and
             // whoever was "first" can find themselves second. Two
@@ -4945,8 +4988,12 @@ export default function App() {
               // "Started afresh" finding a link built a moment ago - for
               // the very return it announces - is already answered.
               if (msg.why === 'fresh' && (sessionRef.current?.linkAge() ?? Infinity) < 3000) return;
-              if (msg.road) sessionRef.current?.restartIce();
-              else if (msg.offer) {
+              if (msg.road) {
+                // Asked to leave the relay a moment after doing it of our
+                // own accord: the same try twice. See the relay effect.
+                if (msg.why === 'relay' && (sessionRef.current?.iceRestartAge() ?? Infinity) < 60_000) return;
+                sessionRef.current?.restartIce();
+              } else if (msg.offer) {
                 const done = await sessionRef.current?.offerAgain(msg.why ?? '?').catch(() => false);
                 if (!done) attachPeer(true, `asked:${msg.why ?? '?'}`);
               } else attachPeer(true, `asked:${msg.why ?? '?'}`);
