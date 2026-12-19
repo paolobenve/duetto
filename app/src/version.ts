@@ -9,9 +9,9 @@
  */
 // Written by scripts/bump-build.js at every build: do not edit by hand.
 export const VERSION = '0.9.22';
-export const BUILD = 575;
-export const BUILT_AT = '16/12 12:08';
+export const BUILD = 576;
+export const BUILT_AT = '19/12 08:45';
 /** What is shown in the app. */
 export const VERSION_LABEL = '0.9.22';
 /** For the settings: it tells two APKs of the same version apart. */
-export const VERSION_FULL = '0.9.22 · build 575 · 16/12 12:08';
+export const VERSION_FULL = '0.9.22 · build 576 · 19/12 08:45';
