@@ -2473,7 +2473,9 @@ export default function App() {
     if (!done) setControlsWakeAt((was) => (Date.now() - was > 2000 ? Date.now() : was));
     const rung = Math.round(db / LEVEL_STEP_DB) * LEVEL_STEP_DB;
     const next = Math.min(LEVEL_MAX_DB, Math.max(levelMinRef.current, rung));
-    setOutputMuted(false);
+    // A hushed output stays hushed: the level moves, and it is the one
+    // the voice comes back at when the output is switched on again. Only
+    // the output's button turns it on - see changeLevel.
     if (done) {
       Journal.mark(`level:${next > 0 ? '+' : ''}${Math.round(next)}dB:dragged`)
         .catch(() => { /* noop */ });
@@ -2588,7 +2590,10 @@ export default function App() {
       g: keysGain.current?.output === output ? keysGain.current.g : gainOf(cfgRef.current?.gains, output),
       volume: phone.volume,
     };
-    setOutputMuted(false);
+    // Not unhushed by the keys either, nor by the strip (setLevelTo): on
+    // 20 December the volume moved while hushed turned the voice back on,
+    // and that is the output's button's to say. The scale shows the
+    // level moving all the same, so the press is not lost.
     const ladder = {
       max: phone.max,
       low: minStep(phone.max, stepsRef.current),
