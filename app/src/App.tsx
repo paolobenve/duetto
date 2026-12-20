@@ -5912,6 +5912,17 @@ export default function App() {
             });
         }, 300);
       } else {
+        // The camera stays off - and the button has to say so. Left on
+        // by the leaving (see leaveChannel), it went on saying "video"
+        // over a camera nobody opened: on 20 December from 16:37 to
+        // 21:54, four entries in a row, the Edge seeing nothing and the
+        // POCO's own little square empty.
+        if (before.video && videoOnRef.current) {
+          Journal.mark(`resume-video:expired:after ${Math.round(still / 1000)}s`)
+            .catch(() => { /* noop */ });
+          videoOnRef.current = false;
+          setVideoOn(false);
+        }
         sessionRef.current?.setRestoring(false);
         settleVideo(false);
       }
@@ -6556,6 +6567,42 @@ export default function App() {
    * By way of a reference, because the entry into the channel is born
    * before this function and could not name it.
    */
+  /**
+   * Out of the channel, the video button left on by the leaving goes off
+   * when its minute is over.
+   *
+   * Out here the button says what the entry will do (see leaveChannel),
+   * and the entry reopens the camera only within RESUME_VIDEO_MS of the
+   * leaving: after that, a lit button at the door promised a picture the
+   * entry would not open. A choice made at the door with the button
+   * writes a live drawer, and that one stays as it is: it is asked for.
+   *
+   * On a timer, and again when the app comes to the front: in the
+   * background the timer sleeps.
+   */
+  useEffect(() => {
+    if (inChannel || !videoOn) return;
+    const lapse = () => {
+      const pair = cfgRef.current?.pair?.id;
+      const d = pair ? howItWas.current[pair] : undefined;
+      if (!d || d.live || !d.video) return null;
+      return RESUME_VIDEO_MS - (Date.now() - d.when);
+    };
+    const expire = () => {
+      if (inChannelRef.current || !videoOnRef.current) return;
+      const left = lapse();
+      if (left === null || left > 0) return;
+      Journal.mark('video:wanted:expired').catch(() => { /* noop */ });
+      videoOnRef.current = false;
+      setVideoOn(false);
+    };
+    const left = lapse();
+    if (left === null) return;
+    const timer = setTimeout(expire, Math.max(0, left) + 500);
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') expire(); });
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [inChannel, videoOn]);
+
   useEffect(() => {
     turnVideoBackOnRef.current = async () => {
       if (sessionRef.current?.isVideoEnabled()) return;
