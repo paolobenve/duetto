@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Animated,
   useWindowDimensions, Pressable, PanResponder, LayoutAnimation, UIManager, Platform,
+  AppState,
 } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
 import { MediaStream } from 'react-native-webrtc';
@@ -234,6 +235,16 @@ function VolumeScale(p: {
   knobFloor?: number;
   route: AudioRoute;
   onPick?: (db: number, done: boolean) => void;
+  /**
+   * A finger has landed on the strip: false, and this touch moves
+   * nothing, not even from the cursor. See scaleLands.
+   */
+  onLand?: () => boolean;
+  /**
+   * A touch refused by onLand is over: whether it was on the cursor, how
+   * long it stayed, and how many points down it slid.
+   */
+  onSpared?: (cursor: boolean, ms: number, down: number) => void;
   /** a long press on the figure: Android's volumes, all of them (VolumesSheet) */
   onFigureLong?: () => void;
 }) {
@@ -359,6 +370,8 @@ function VolumeScale(p: {
   const hold = React.useRef<number | null>(null);
   /** the finger holding the cursor has moved it */
   const moved = React.useRef(false);
+  /** the touch under way was refused by onLand: where and when it landed */
+  const spared = React.useRef<{ cursor: boolean; at: number; y: number } | null>(null);
   const finger = React.useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
@@ -366,7 +379,10 @@ function VolumeScale(p: {
       top.current = e.nativeEvent.pageY - e.nativeEvent.locationY;
       moved.current = false;
       const off = (h - levelAt.current) - e.nativeEvent.locationY;
-      if (Math.abs(off) <= GRAB_DP) {
+      const cursor = Math.abs(off) <= GRAB_DP;
+      const heard = p.onLand?.() ?? true;
+      spared.current = heard ? null : { cursor, at: Date.now(), y: e.nativeEvent.pageY };
+      if (heard && cursor) {
         hold.current = off;
         return;
       }
@@ -385,6 +401,13 @@ function VolumeScale(p: {
       pick((e.nativeEvent.pageY || g.moveY) - top.current + hold.current, false);
     },
     onPanResponderRelease: (e, g) => {
+      const s = spared.current;
+      spared.current = null;
+      if (s) {
+        p.onSpared?.(s.cursor, Date.now() - s.at,
+          Math.round((e.nativeEvent.pageY || g.moveY) - s.y));
+        return;
+      }
       const off = hold.current;
       hold.current = null;
       // Taken and let go where it was: nothing was asked.
@@ -393,7 +416,7 @@ function VolumeScale(p: {
     },
     onPanResponderTerminationRequest: () => false,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [h, span, floor, p.onPick]);
+  }), [h, span, floor, p.onPick, p.onLand, p.onSpared]);
 
   return (
     <View style={styles.scaleBox} pointerEvents="box-none">
@@ -499,7 +522,10 @@ function VolumeScale(p: {
 /** How long the scale stays over another screen after the last press. */
 const BUBBLE_MS = 1800;
 
-type LevelOnScale = Omit<Parameters<typeof VolumeScale>[0], 'route' | 'onPick' | 'onFigureLong'>;
+type LevelOnScale = Omit<
+  Parameters<typeof VolumeScale>[0],
+  'route' | 'onPick' | 'onLand' | 'onSpared' | 'onFigureLong'
+>;
 
 /**
  * The scale, for a moment, over a screen that is not the channel's.
@@ -1359,6 +1385,50 @@ export default function ChannelScreen(props: Props) {
     [wake, toWatch, controls],
   );
 
+  /** When Duetto last came to the front: whoever brought it there is here. */
+  const frontAt = useRef(Date.now());
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') frontAt.current = Date.now();
+    });
+    return () => sub.remove();
+  }, []);
+
+  /**
+   * A finger lands on the volume scale: is it to move it?
+   *
+   * With a picture on, the phone stands somewhere for minutes and is
+   * then taken by its edge, where the scale is. In the month to 23
+   * December the hand that took the POCO came down on the cursor ten
+   * times and pulled it down: the last time from 76 per cent to 11,
+   * with the light on the phone's back changing under that very touch.
+   * The other's voice was then found low, and nobody had lowered it.
+   *
+   * So the first touch after SLEEP_MS moves nothing: the cursor stands
+   * out, the controls come back, and the next touch moves it. The
+   * buttons have the same rule (`press`), but only with the controls
+   * faded: with nothing but our own picture, in the little square, they
+   * never fade, and seven of the ten were like that.
+   *
+   * A volume key and coming to the front count as touches here: whoever
+   * has just done either has the phone in hand already.
+   */
+  const scaleLands = useCallback(() => {
+    const now = Date.now();
+    const still = now - Math.max(lastTouch.current, frontAt.current, wakeAt ?? 0);
+    lastTouch.current = now;
+    if (still <= SLEEP_MS || !(localHasVideo || remoteHasVideo)) return true;
+    wake();
+    Journal.mark(`scale-woken:still ${Math.round(still / 1000)}s`)
+      .catch(() => { /* noop */ });
+    return false;
+  }, [wake, wakeAt, localHasVideo, remoteHasVideo]);
+  /** What the touch it refused would have done: the diary's word on a hand or a wish. */
+  const scaleSpared = useCallback((cursor: boolean, ms: number, down: number) => {
+    Journal.mark(`scale-spared:${cursor ? 'cursor' : 'beside'} ${ms}ms down ${down}`)
+      .catch(() => { /* noop */ });
+  }, []);
+
   /**
    * A bell that rings the instant "Call" is pressed.
    *
@@ -1908,6 +1978,8 @@ export default function ChannelScreen(props: Props) {
             // Covered, the glass decides nothing: it is the same rule
             // as for the buttons.
             onPick={(db, done) => { if (!blocked()) onSetLevel?.(db, done); }}
+            onLand={scaleLands}
+            onSpared={scaleSpared}
             onFigureLong={() => {
               if (blocked()) return;
               Journal.mark('command:volumes').catch(() => { /* noop */ });
