@@ -3417,12 +3417,30 @@ export class ChannelSession {
       this.events.onLocalStream?.(local);
       this.broadcastState();
       log('camera opened again, track', track.id);
-    } catch (e) {
-      Journal.mark(`camera:reopen:failed:${String(e).slice(0, 60)}`).catch(() => { /* noop */ });
+    } catch (e: any) {
+      const said = [e?.name, e?.message].filter(Boolean).join(' ') || String(e);
+      Journal.mark(`camera:reopen:failed:${said.slice(0, 60)}`).catch(() => { /* noop */ });
+      this.noteCameras();
       this.scheduleCamera();
     } finally {
       this.cameraReopening = false;
     }
+  }
+
+  /**
+   * How many cameras the phone sees, for the journal.
+   *
+   * The library says "AbortError" whatever kept a camera from opening.
+   * None in sight is the phone's own camera service being down; all of
+   * them there, and it is one that something else is holding.
+   */
+  private noteCameras() {
+    mediaDevices.enumerateDevices()
+      .then((all: any) => {
+        const n = all.filter((d: any) => d?.kind === 'videoinput').length;
+        return Journal.mark(`camera:seen:${n}`);
+      })
+      .catch(() => { /* noop */ });
   }
 
   /**
