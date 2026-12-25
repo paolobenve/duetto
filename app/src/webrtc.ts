@@ -3220,6 +3220,12 @@ export class ChannelSession {
     // field is still filled, and it is right.
     const local = this.localStream!;
     local.addTrack(track);                    // the local preview
+    // Lost and switched back on by hand: it is lost no more. The attempt
+    // still to come closed a camera that was working and opened it again
+    // (3, 9 and 17 December, on the edge).
+    this.cameraLost = false;
+    this.cameraTries = 0;
+    this.scheduleCamera();
     try {
       const st: any = (track as any).getSettings?.() ?? {};
       log('camera on:', `${st.width ?? '?'}x${st.height ?? '?'}`,
@@ -3357,6 +3363,8 @@ export class ChannelSession {
     const old = local?.getVideoTracks()[0];
     // Switched off in the meantime: nothing to bring back.
     if (!local || (!old && !this.cameraLost) || this.cameraReopening) return;
+    // Switched back on by hand while this waited its turn: it is there.
+    if (why === 'lost' && !this.cameraLost) return;
     this.cameraReopening = true;
     Journal.mark(`camera:reopen:${why}`).catch(() => { /* noop */ });
     try {
