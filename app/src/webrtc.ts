@@ -3708,11 +3708,15 @@ export class ChannelSession {
     this.cameraLost = false;
     this.scheduleCamera();
 
+    // Out of the stream before waiting for anything: a link made anew in
+    // the meantime takes its video from there (see buildPeer), and was
+    // left holding a track stopped and handed back.
+    if (track) this.localStream?.removeTrack(track);
+
     // The channel stays open and ready for the next switch-on.
     const unsent = await this.unsendVideo();
 
-    if (track && this.localStream) {
-      this.localStream.removeTrack(track);
+    if (track) {
       track.stop(); // frees the camera and turns Android's indicator off
       if (unsent) handBack(track);
       log('camera off, track', track.id);
