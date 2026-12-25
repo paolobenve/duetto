@@ -828,20 +828,44 @@ export class ChannelSession {
    * switching the microphone off and on only disables it. The link is
    * made again by the caller, and the new track goes on it.
    *
-   * @returns the old track, stopped and out of the stream, for the
-   *   caller to hand back once no sender holds it; null if nothing was
-   *   renewed.
+   * One track in the stream, always: the one in use. Two renewals can
+   * overlap - the other person comes in, and their app asks for a fresh
+   * link in the same instant - and each used to take the place of the
+   * track it had found at the start: one too many stayed behind, out of
+   * reach of the microphone's button and of a telephone call, which
+   * open and close the first alone. On 25 December the Edge had two of
+   * them, opened while its microphone was off; the microphone on again,
+   * a change of network put one to use, and for half an hour the voice
+   * went out as silence, with the microphone shown as on. Leaving and
+   * entering on the other phone changed nothing: the next in the row
+   * was closed as well.
+   *
+   * So what goes is whatever is there once the new one has come, and
+   * the new one stays only if the link it was opened for is still the
+   * one: a late one would close the track the new link is using.
+   *
+   * @param wanted whether that link is still the one, asked once the
+   *   new track is open
+   * @returns the old tracks, stopped and out of the stream, for the
+   *   caller to hand back once no sender holds them; none if nothing
+   *   was renewed.
    */
-  async renewMic(): Promise<MediaStreamTrack | null> {
-    const old = this.localStream?.getAudioTracks()[0];
-    if (!this.localStream || !old) return null;
+  private async renewMic(wanted: () => boolean): Promise<MediaStreamTrack[]> {
+    if (!this.localStream?.getAudioTracks().length) return [];
     const fresh = await mediaDevices.getUserMedia({ audio: true, video: false });
     const track = fresh.getAudioTracks()[0];
-    if (!track) return null;
+    if (!track) return [];
+    const local = this.localStream;
+    if (!local || !wanted()) {
+      track.stop();
+      handBack(track);
+      Journal.mark('mic:fresh-track:late').catch(() => { /* noop */ });
+      return [];
+    }
+    const old = local.getAudioTracks();
+    for (const t of old) { local.removeTrack(t); t.stop(); }
     track.enabled = this.micLive();
-    this.localStream.removeTrack(old);
-    old.stop();
-    this.localStream.addTrack(track);
+    local.addTrack(track);
     return old;
   }
 
@@ -857,15 +881,16 @@ export class ChannelSession {
    * trial: so far a fresh track always rode a new link.
    */
   async freshMicOnRoad(): Promise<boolean> {
+    const pc = this.pc;
     const sender = this.liveAudioSender();
     if (!sender) return false;
-    const old = await this.renewMic();
-    if (!old) return false;
+    const old = await this.renewMic(() => this.pc === pc);
+    if (!old.length) return false;
     const track = this.localStream?.getAudioTracks()[0];
     if (!track) return false;
     await sender.replaceTrack(track);
-    // The sender carries the new one now: the old track is nobody's.
-    handBack(old);
+    // The sender carries the new one now: the old ones are nobody's.
+    old.forEach(handBack);
     return true;
   }
 
@@ -1034,10 +1059,10 @@ export class ChannelSession {
      */
     if (this.builtOnce && mine === this.generation) {
       try {
-        const old = await this.renewMic();
-        if (old) {
-          // The link it rode is closed: no sender holds it.
-          handBack(old);
+        const old = await this.renewMic(() => !this.pc && mine === this.generation);
+        if (old.length) {
+          // The link they rode is closed: no sender holds them.
+          old.forEach(handBack);
           Journal.mark('mic:fresh-track').catch(() => { /* noop */ });
         }
       } catch (e) {
