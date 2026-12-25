@@ -6544,18 +6544,29 @@ export default function App() {
     await Foreground.setCameraActive(true).catch(() => {});
     try {
       const on = await s.enableVideo();
+      // Left while the camera was opening: the session has closed it
+      // again, and the button says what the next entry will do (see
+      // leaveChannel) - it is not for this press to change it.
+      const now = sessionRef.current;
+      if (!now) {
+        Journal.mark('video:enable:left').catch(() => { /* noop */ });
+        return;
+      }
       Journal.mark(`video:enable:${on ? 'ok' : 'failed'}:${Date.now() - askedAt}ms`)
         .catch(() => { /* noop */ });
       setVideoOn(on);
-      setLocalAspect(s.getLocalVideoAspect());
+      if (!on) Foreground.setCameraActive(false).catch(() => {});
+      setLocalAspect(now.getLocalVideoAspect());
       // The camera opens on the chosen one, which may have been
       // changed with the video off: here we only align the icon.
-      setFrontCamera(s.isFrontCamera());
+      setFrontCamera(now.isFrontCamera());
       noteHowItIsRef.current?.();
-      if (!quiet) cue('cue_video_on');
+      if (on && !quiet) cue('cue_video_on');
     } catch (e: any) {
       Journal.mark(`video:enable:error:${String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 120)}`)
         .catch(() => { /* noop */ });
+      // Left meanwhile: there is no camera to speak of out here.
+      if (!sessionRef.current) return;
       Foreground.setCameraActive(false).catch(() => {});
       Alert.alert(t('errors.cameraError'), String(e?.message ?? e));
     }

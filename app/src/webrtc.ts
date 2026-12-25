@@ -638,6 +638,14 @@ export class ChannelSession {
    * connection somebody had just decided to throw away.
    */
   private generation = 0;
+  /**
+   * The channel left, for good: the app makes a new session at every
+   * entry. What was still opening then - the camera takes from a tenth
+   * of a second to half a second, more just after a switch-off - used to
+   * arrive with nobody left to close it, and stayed on outside the
+   * channel: whoever opens looks here once it has.
+   */
+  private left = false;
   /** this phone can encode VP9 in hardware */
   private localVp9 = false;
   /** the other one can too: VP9 only makes sense if both can */
@@ -729,6 +737,10 @@ export class ChannelSession {
     if (this.micOpening) return this.micOpening;
     this.micOpening = (async () => {
       const stream = await mediaDevices.getUserMedia({ audio: true, video: false });
+      if (this.left) {
+        for (const t of stream.getTracks()) { t.stop(); handBack(t); }
+        return;
+      }
       // The microphone can be born muted: "Mute" can be pressed while
       // waiting, and that choice has to hold for the track that did not
       // exist yet.
@@ -3205,12 +3217,14 @@ export class ChannelSession {
     // therefore opens the microphone too - the camera costs far more
     // anyway, and keeping the two apart would complicate the rest for
     // no gain.
-    await this.ensureMic();
+    if (!this.left) await this.ensureMic();
+    if (this.left) return false;
     if (this.localStream!.getVideoTracks().length > 0) {
       Journal.mark('video:enable:already-on').catch(() => { /* noop */ });
       return true;
     }
     const track = await this.openCamera();
+    if (this.left) return false;
     if (!track) {
       Journal.mark('video:enable:no-track').catch(() => { /* noop */ });
       return false;
@@ -3265,7 +3279,7 @@ export class ChannelSession {
     return true;
   }
 
-  /** The camera opened, as chosen: the track, not yet anywhere. */
+  /** The camera opened, as chosen: the track, not yet anywhere. None if we have left. */
   private async openCamera(): Promise<MediaStreamTrack | null> {
     const profile = VIDEO_PROFILES[this.cfg.videoQuality] ?? VIDEO_PROFILES.standard;
     const cam = await mediaDevices.getUserMedia({
@@ -3289,6 +3303,11 @@ export class ChannelSession {
     } as any);
     const track = cam.getVideoTracks()[0];
     if (!track) return null;
+    if (this.left) {
+      track.stop();
+      handBack(track);
+      return null;
+    }
     // Taken away by another app, the track ends: see cameraEnded.
     (track as any).addEventListener?.('ended', () => this.cameraEnded(track));
 
@@ -3378,6 +3397,7 @@ export class ChannelSession {
       // Still wanted, until a new track is there.
       this.cameraLost = true;
       const track = await this.openCamera();
+      if (this.left) return;
       if (!track) {
         Journal.mark('camera:reopen:no-track').catch(() => { /* noop */ });
         this.scheduleCamera();
@@ -4060,6 +4080,7 @@ export class ChannelSession {
 
   /** Leaves the channel and releases microphone and camera. */
   leaveChannel() {
+    this.left = true;
     this.talkThrough(false);
     this.hearThrough(false);
     this.cameraLost = false;
