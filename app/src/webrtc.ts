@@ -255,8 +255,16 @@ const STALL_CURES = 2;
  * The camera taken away, opened again: this long after Duetto is in
  * sight, then after these waits if it is still held elsewhere - and
  * then at the next return. See cameraEnded.
+ *
+ * The three seconds are for a camera that fails as it is switched on:
+ * on the edge, five times in the month to 25 December, it was lost two
+ * or three seconds after the button, before a single picture. The
+ * attempt a second later failed every time, the button pressed again
+ * two to four seconds later opened it every time - and with nobody
+ * pressing, the next attempt was ten seconds away: the picture came
+ * after fifteen.
  */
-const CAMERA_RETRY_MS = [1_000, 10_000, 30_000];
+const CAMERA_RETRY_MS = [1_000, 3_000, 10_000, 30_000];
 /** a camera operation still running after this is written down: see onCamera */
 const CAMERA_STUCK_MS = 5_000;
 /**
@@ -3308,9 +3316,9 @@ export class ChannelSession {
    * brought it back. Now it is opened again by itself, but only with
    * Duetto in sight: from behind, whatever is in front holds the camera
    * and the attempt would fail. In sight a moment later, and again
-   * after ten seconds and after thirty - the other app may still be
-   * holding it, beside us on a split screen or under the little window;
-   * after that, at the next return.
+   * after three seconds, after ten and after thirty - the other app may
+   * still be holding it, beside us on a split screen or under the little
+   * window; after that, at the next return.
    */
   private cameraEnded(track: MediaStreamTrack) {
     if (this.localStream?.getVideoTracks()[0] !== track) return;
