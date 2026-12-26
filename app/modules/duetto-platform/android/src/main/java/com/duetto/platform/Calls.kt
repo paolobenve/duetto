@@ -869,6 +869,7 @@ class DuettoConnection : Connection() {
     private var sawPhone = false
     private var heldAt = 0L
     private var notHeard = 0
+    private var speakerAsked = 0
     private val watch = object : Runnable {
         override fun run() {
             if (state != STATE_HOLDING) return
@@ -879,6 +880,7 @@ class DuettoConnection : Connection() {
             else modeLeft + 1
             val phone = Calls.phoneCallNow()
             if (phone == true) sawPhone = true
+            if (phone == true) keepSpeaker()
             notHeard = if (phone == true && !sawInCall && mode == AudioManager.MODE_IN_COMMUNICATION) notHeard + 1 else 0
             if (notHeard >= NOT_HEARD_READINGS) {
                 Calls.stepAside(this@DuettoConnection, speakerAtHold)
@@ -901,6 +903,29 @@ class DuettoConnection : Connection() {
             Calls.appCtx?.let { Journal.sample(it, "call:$why") }
             Calls.resume()
         }
+    }
+
+    /**
+     * The telephone's call on the speaker, if ours was on it when held.
+     *
+     * Leaving the output alone was not enough: for a call made from here
+     * the POCO's Telecom works the output out anew, fifty milliseconds
+     * after the hold, and goes to its default, the earpiece (26 December,
+     * three calls of three). The output is asked for through our call,
+     * held as it is: Telecom takes it for them all. Only in the first
+     * moments, and twice at most: later, the ear is a choice of the hand.
+     * Another app's call - Meet's, WhatsApp's - chooses for itself.
+     */
+    private fun keepSpeaker() {
+        if (!speakerAtHold || speakerAsked >= SPEAKER_ASKS) return
+        if (SystemClock.uptimeMillis() - heldAt > SPEAKER_KEEP_MS) return
+        if (Calls.whereNow() != "EARPIECE") return
+        speakerAsked++
+        try {
+            @Suppress("DEPRECATION")
+            setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            Calls.say("route:call-on-speaker")
+        } catch (_: Exception) { /* the call stays at the ear */ }
     }
 
     /** Another app's call now, or come or gone during this hold. */
@@ -934,6 +959,9 @@ class DuettoConnection : Connection() {
         const val MODE_LEFT_READINGS = 3
         /** See watch: a second and a half; the other end rings later than that. */
         const val NOT_HEARD_READINGS = 3
+        /** See keepSpeaker. */
+        const val SPEAKER_KEEP_MS = 2200L
+        const val SPEAKER_ASKS = 2
         /** See watch. */
         const val NOTHING_SEEN_MS = 10_000L
         /** See otherAppGone. */
@@ -1032,9 +1060,9 @@ class DuettoConnection : Connection() {
         // The channel's volume, while the output is still ours: see Calls.kept.
         Calls.keepForHold()
         /**
-         * On the speaker the call stays on the speaker, made from here
+         * On the speaker the call goes on the speaker too, made from here
          * or answered: the output is telecom's for every call at once,
-         * and the new one takes ours. From 29 September to 26 December
+         * and it is not moved here, and put back if moved (keepSpeaker). From 29 September to 26 December
          * it was sent to the ear, and of the calls so moved on the POCO
          * in December about seven in ten were put back on the speaker by
          * hand. Taken to the ear during the call, by hand or by Telecom,
@@ -1049,6 +1077,7 @@ class DuettoConnection : Connection() {
         phoneGone = 0
         sawPhone = false
         notHeard = 0
+        speakerAsked = 0
         heldAt = SystemClock.uptimeMillis()
         clock.postDelayed(watch, WATCH_MS)
     }
