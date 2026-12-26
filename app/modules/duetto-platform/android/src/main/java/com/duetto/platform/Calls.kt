@@ -247,8 +247,8 @@ object Calls {
      */
     private class Aside(
         val name: String,
-        /** the hold had taken ours from the speaker to the ear */
-        var earByHold: Boolean,
+        /** ours was on the speaker when held */
+        var speakerAtHold: Boolean,
     ) {
         var gone = 0
         /** asked of Telecom, which has not answered yet */
@@ -268,9 +268,9 @@ object Calls {
     private const val ASIDE_ANSWER_MS = 5000L
 
     /** See Aside: our held call closed. From the main thread. */
-    fun stepAside(c: DuettoConnection, earByHold: Boolean) {
+    fun stepAside(c: DuettoConnection, speakerAtHold: Boolean) {
         if (connection !== c) return
-        aside = Aside(c.callerDisplayName ?: "", earByHold)
+        aside = Aside(c.callerDisplayName ?: "", speakerAtHold)
         connection = null
         say("aside")
         try {
@@ -345,7 +345,7 @@ object Calls {
         aside = null
         clock.removeCallbacks(asideWatch)
         say("resumed")
-        c.backFromAside(a.earByHold)
+        c.backFromAside(a.speakerAtHold)
         outputMoved()
     }
 
@@ -405,7 +405,7 @@ object Calls {
      *
      * It goes back up on the same output (giveBack). It used to go back
      * the moment the ringing was over, on whatever output was in use -
-     * and answering moves our call to the ear first (onHold): the
+     * and answering then moved our call to the ear first (onHold): the
      * earpiece got the speaker's volume, and the speaker stayed at the
      * bottom. Of 65 calls answered on the POCO with the channel on the
      * speaker, 13 October to 6 November, 16 gave the channel back at 1
@@ -456,7 +456,7 @@ object Calls {
         return where
     }
 
-    /** A call takes the line: the channel's volume, before ours goes to the ear. */
+    /** A call takes the line, and the output with it: the channel's volume, before. */
     fun keepForHold() {
         appCtx?.let { keepVolume(it) }
     }
@@ -734,7 +734,7 @@ object Calls {
         val c = connection
         if (c == null) {
             // As otherOutputChosen, with our call put aside.
-            if (route != "SPEAKER_PHONE") aside?.earByHold = false
+            if (route != "SPEAKER_PHONE") aside?.speakerAtHold = false
             return false
         }
         val r = when (route) {
@@ -881,7 +881,7 @@ class DuettoConnection : Connection() {
             if (phone == true) sawPhone = true
             notHeard = if (phone == true && !sawInCall && mode == AudioManager.MODE_IN_COMMUNICATION) notHeard + 1 else 0
             if (notHeard >= NOT_HEARD_READINGS) {
-                Calls.stepAside(this@DuettoConnection, earByHold)
+                Calls.stepAside(this@DuettoConnection, speakerAtHold)
                 return
             }
             phoneGone = if (phone == false) phoneGone + 1 else 0
@@ -944,8 +944,8 @@ class DuettoConnection : Connection() {
     }
 
     /**
-     * Moved to the ear by the hold (onHold): on resuming, back to the
-     * speaker - here, and not only in JavaScript.
+     * On the speaker when held (onHold): on resuming, back to it if the
+     * sound is at the ear - here, and not only in JavaScript.
      *
      * The app put it back 300 ms after our call came back, with a timer
      * of JavaScript's, and those stand still while the app is behind - as
@@ -956,14 +956,14 @@ class DuettoConnection : Connection() {
      * 31, once for 82 minutes; with it, the speaker came back 46 times
      * of 47.
      */
-    private var earByHold = false
+    private var speakerAtHold = false
 
-    /** Our call active again: the speaker back, if the hold took it to the ear. From any thread. */
+    /** Our call active again: the speaker back, if it was on it when held. From any thread. */
     fun backFromHold() {
         clock.postDelayed({
             // Held again meanwhile: it waits for the next resuming.
-            if (state != STATE_ACTIVE || !earByHold) return@postDelayed
-            earByHold = false
+            if (state != STATE_ACTIVE || !speakerAtHold) return@postDelayed
+            speakerAtHold = false
             speakerBack(again = true)
         }, SPEAKER_BACK_MS)
     }
@@ -976,7 +976,7 @@ class DuettoConnection : Connection() {
      */
     fun backFromAside(ear: Boolean) {
         if (!ear) return
-        earByHold = true
+        speakerAtHold = true
         backFromHold()
         clock.postDelayed(lookAgain, SPEAKER_CONFIRM_MS)
     }
@@ -995,8 +995,8 @@ class DuettoConnection : Connection() {
     fun otherOutputChosen() {
         clock.post {
             clock.removeCallbacks(lookAgain)
-            if (!earByHold) return@post
-            earByHold = false
+            if (!speakerAtHold) return@post
+            speakerAtHold = false
             Calls.say("route:no-speaker-after-hold")
         }
     }
@@ -1032,22 +1032,15 @@ class DuettoConnection : Connection() {
         // The channel's volume, while the output is still ours: see Calls.kept.
         Calls.keepForHold()
         /**
-         * To the ear, if we were on speaker.
-         *
-         * The output is telecom's for every call at once, and the call
-         * just answered took ours: on speaker in the channel, a phone
-         * call opened on speaker too. Headsets are left alone - there
-         * the call belongs in them. Our output is put back on resuming
-         * (backFromHold).
+         * On the speaker the call stays on the speaker, made from here
+         * or answered: the output is telecom's for every call at once,
+         * and the new one takes ours. From 29 September to 26 December
+         * it was sent to the ear, and of the calls so moved on the POCO
+         * in December about seven in ten were put back on the speaker by
+         * hand. Taken to the ear during the call, by hand or by Telecom,
+         * our speaker comes back on resuming (backFromHold).
          */
-        if (lastRoute == CallAudioState.ROUTE_SPEAKER) {
-            try {
-                @Suppress("DEPRECATION")
-                setAudioRoute(CallAudioState.ROUTE_EARPIECE)
-                Calls.say("route:call-to-ear")
-                earByHold = true
-            } catch (_: Exception) { /* the call keeps the speaker */ }
-        }
+        if (lastRoute == CallAudioState.ROUTE_SPEAKER) speakerAtHold = true
         setOnHold()
         Calls.say("held")
         clock.removeCallbacks(watch)
