@@ -91,7 +91,8 @@ object Calls {
      */
     fun start(ctx: Context, name: String): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "too-old"
-        if (connection != null) return "already"
+        if (connection != null || aside != null) return "already"
+        dropNext = false
         appCtx = ctx.applicationContext
         // Other apps' calls are watched whether telecom takes ours or not.
         watchOthers(ctx)
@@ -199,12 +200,160 @@ object Calls {
      * volume come back with it (backFromHold, giveBack).
      */
     fun resume() {
-        val c = connection ?: return
+        val c = connection
+        if (c == null) {
+            clock.post { comeBackIfFree() }
+            return
+        }
         if (c.state != Connection.STATE_HOLDING) return
         c.setActive()
         say("resumed")
         c.backFromHold()
         outputMoved()
+    }
+
+    /**
+     * A telephone call going on, as Telecom counts them: dialling,
+     * ringing, answered or on hold - not ours, nor WhatsApp's or Meet's,
+     * which are self-managed. Null when it cannot be told: without the
+     * phone permission.
+     */
+    fun phoneCallNow(): Boolean? {
+        val ctx = appCtx ?: return null
+        if (ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            ctx.getSystemService(TelecomManager::class.java)?.isInManagedCall
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Our call closed to let the telephone be heard, and owed.
+     *
+     * With an app's call on hold, the POCO since Android 17 puts the
+     * sound in the telephone's mode only when a call made from it is
+     * answered (its Telecom: "deferring audio mode switch, waiting for
+     * CS call to reach ACTIVE"). Until then the ringing at the other end
+     * is not heard, nor a busy tone. It changes mode at once if the held
+     * call goes: on 26 December, leaving the channel while it rang, the
+     * ringing was heard from that moment. A held call cannot say it is
+     * not voip instead: from an app like ours Telecom ignores it.
+     *
+     * So ours is closed, and only it: the channel stays, silent as on
+     * hold, and for JavaScript it is the same hold - "held" before,
+     * "resumed" after. When the telephone's call is gone a new one is
+     * placed, and the output and the volume come back with it.
+     *
+     * All on the main thread, but for the reads.
+     */
+    private class Aside(
+        val name: String,
+        /** the hold had taken ours from the speaker to the ear */
+        var earByHold: Boolean,
+    ) {
+        var gone = 0
+        /** asked of Telecom, which has not answered yet */
+        var placing = false
+        var tries = 0
+    }
+
+    @Volatile private var aside: Aside? = null
+
+    /** Left while the new call was being placed: it is refused when it comes. */
+    @Volatile private var dropNext = false
+
+    private const val ASIDE_WATCH_MS = 500L
+    private const val ASIDE_GONE_READINGS = 2
+    private const val ASIDE_RETRY_MS = 1000L
+    private const val ASIDE_TRIES = 5
+    private const val ASIDE_ANSWER_MS = 5000L
+
+    /** See Aside: our held call closed. From the main thread. */
+    fun stepAside(c: DuettoConnection, earByHold: Boolean) {
+        if (connection !== c) return
+        aside = Aside(c.callerDisplayName ?: "", earByHold)
+        connection = null
+        say("aside")
+        try {
+            c.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+            c.destroy()
+        } catch (e: Exception) {
+            Log.w(TAG, "call: not put aside cleanly: ${e.message}")
+        }
+        clock.removeCallbacks(asideWatch)
+        clock.postDelayed(asideWatch, ASIDE_WATCH_MS)
+    }
+
+    private val asideWatch = object : Runnable {
+        override fun run() {
+            val a = aside ?: return
+            if (a.placing) return
+            a.gone = if (phoneCallNow() == true) 0 else a.gone + 1
+            if (a.gone >= ASIDE_GONE_READINGS) {
+                say("phone-call-gone")
+                comeBack(a)
+                return
+            }
+            clock.postDelayed(this, ASIDE_WATCH_MS)
+        }
+    }
+
+    /** The audio given back to the app: ours returns, unless the telephone still talks. */
+    private fun comeBackIfFree() {
+        val a = aside ?: return
+        if (a.placing || a.tries > 0 || phoneCallNow() == true) return
+        comeBack(a)
+    }
+
+    private fun comeBack(a: Aside) {
+        val ctx = appCtx ?: return
+        clock.removeCallbacks(asideWatch)
+        a.placing = true
+        a.tries++
+        val said = place(ctx, a.name)
+        if (said != "placed") { notBack(said); return }
+        // Not a word from Telecom: the channel is not left silent for it.
+        val n = a.tries
+        clock.postDelayed({
+            if (aside === a && a.placing && a.tries == n) notBack("no-answer")
+        }, ASIDE_ANSWER_MS)
+    }
+
+    /**
+     * The new call not taken: asked again a few times - another telephone
+     * call may have begun - and then done without. The channel must not
+     * stay silent for it. True when there was one owed.
+     */
+    fun notBack(why: String): Boolean {
+        val a = aside ?: return false
+        a.placing = false
+        say("aside:not-placed:$why")
+        if (a.tries >= ASIDE_TRIES) {
+            aside = null
+            say("resumed")
+            say("failed")
+            return true
+        }
+        a.gone = 0
+        clock.removeCallbacks(asideWatch)
+        clock.postDelayed(asideWatch, ASIDE_RETRY_MS)
+        return true
+    }
+
+    /** The new call is here, active: the hold is over. */
+    fun backFromAside(c: DuettoConnection) {
+        val a = aside ?: return
+        aside = null
+        clock.removeCallbacks(asideWatch)
+        say("resumed")
+        c.backFromAside(a.earByHold)
+        outputMoved()
+    }
+
+    /** True once, for a call that arrives after the channel was left. */
+    fun dropped(): Boolean {
+        val d = dropNext
+        dropNext = false
+        return d
     }
 
     /**
@@ -582,7 +731,12 @@ object Calls {
      * through it. Gives back false with no call - then the old road.
      */
     fun setRoute(route: String): Boolean {
-        val c = connection ?: return false
+        val c = connection
+        if (c == null) {
+            // As otherOutputChosen, with our call put aside.
+            if (route != "SPEAKER_PHONE") aside?.earByHold = false
+            return false
+        }
         val r = when (route) {
             "EARPIECE" -> CallAudioState.ROUTE_EARPIECE
             "BLUETOOTH" -> CallAudioState.ROUTE_BLUETOOTH
@@ -651,6 +805,13 @@ object Calls {
         // An output left at the bottom for the beeps is still owed its
         // volume, the next time it is in use; the channel's own ends here.
         clock.post { kept.keys.retainAll(hushed) }
+        aside?.let {
+            // Left during the telephone call: nothing is owed any more.
+            aside = null
+            clock.removeCallbacks(asideWatch)
+            if (it.placing) dropNext = true
+            if (connection == null) say("ended")
+        }
         val c = connection ?: return
         connection = null
         try {
@@ -695,6 +856,11 @@ class DuettoConnection : Connection() {
      * ringing out could not be told from none.
      *
      * What took ours back goes in the journal, before "resumed".
+     *
+     * And the telephone's call there, the mode still ours after
+     * NOT_HEARD_READINGS: it would not be heard ringing, and ours steps
+     * aside (Calls.stepAside). Where the mode changes at once - the Edge,
+     * and any call answered here - it never happens.
      */
     private val clock = Handler(Looper.getMainLooper())
     private var modeLeft = 0
@@ -702,6 +868,7 @@ class DuettoConnection : Connection() {
     private var phoneGone = 0
     private var sawPhone = false
     private var heldAt = 0L
+    private var notHeard = 0
     private val watch = object : Runnable {
         override fun run() {
             if (state != STATE_HOLDING) return
@@ -710,8 +877,13 @@ class DuettoConnection : Connection() {
             if (mode == AudioManager.MODE_IN_CALL) sawInCall = true
             modeLeft = if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) 0
             else modeLeft + 1
-            val phone = phoneCallNow()
+            val phone = Calls.phoneCallNow()
             if (phone == true) sawPhone = true
+            notHeard = if (phone == true && !sawInCall && mode == AudioManager.MODE_IN_COMMUNICATION) notHeard + 1 else 0
+            if (notHeard >= NOT_HEARD_READINGS) {
+                Calls.stepAside(this@DuettoConnection, earByHold)
+                return
+            }
             phoneGone = if (phone == false) phoneGone + 1 else 0
             val why = when {
                 phone == true -> null
@@ -729,20 +901,6 @@ class DuettoConnection : Connection() {
             Calls.appCtx?.let { Journal.sample(it, "call:$why") }
             Calls.resume()
         }
-    }
-
-    /**
-     * A telephone call going on, as Telecom counts them: dialling,
-     * ringing, answered or on hold - not ours, nor WhatsApp's or Meet's,
-     * which are self-managed. Null when it cannot be told: without the
-     * phone permission.
-     */
-    private fun phoneCallNow(): Boolean? {
-        val ctx = Calls.appCtx ?: return null
-        if (ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return null
-        return try {
-            ctx.getSystemService(TelecomManager::class.java)?.isInManagedCall
-        } catch (_: Exception) { null }
     }
 
     /** Another app's call now, or come or gone during this hold. */
@@ -774,6 +932,8 @@ class DuettoConnection : Connection() {
         const val PHONE_GONE_READINGS = 2
         /** The mode's: a second or more, as when it was read once a second. */
         const val MODE_LEFT_READINGS = 3
+        /** See watch: a second and a half; the other end rings later than that. */
+        const val NOT_HEARD_READINGS = 3
         /** See watch. */
         const val NOTHING_SEEN_MS = 10_000L
         /** See otherAppGone. */
@@ -806,6 +966,19 @@ class DuettoConnection : Connection() {
             earByHold = false
             speakerBack(again = true)
         }, SPEAKER_BACK_MS)
+    }
+
+    /**
+     * Born to replace a call put aside in a hold (Calls.stepAside): as
+     * that one, resumed. Telecom takes a moment to make a new call active
+     * and then puts it at the ear, its default: looked at again later in
+     * any case, not only if the speaker was asked for.
+     */
+    fun backFromAside(ear: Boolean) {
+        if (!ear) return
+        earByHold = true
+        backFromHold()
+        clock.postDelayed(lookAgain, SPEAKER_CONFIRM_MS)
     }
 
     /** The second look of speakerBack, waiting: see otherOutputChosen. */
@@ -882,6 +1055,7 @@ class DuettoConnection : Connection() {
         sawInCall = false
         phoneGone = 0
         sawPhone = false
+        notHeard = 0
         heldAt = SystemClock.uptimeMillis()
         clock.postDelayed(watch, WATCH_MS)
     }
@@ -924,6 +1098,7 @@ class DuettoConnectionService : ConnectionService() {
     override fun onCreateOutgoingConnection(
         account: PhoneAccountHandle?, request: ConnectionRequest?,
     ): Connection {
+        if (Calls.dropped()) return Connection.createCanceledConnection()
         val c = DuettoConnection()
         c.connectionProperties = Connection.PROPERTY_SELF_MANAGED
         c.connectionCapabilities = Connection.CAPABILITY_HOLD or Connection.CAPABILITY_SUPPORT_HOLD
@@ -935,6 +1110,7 @@ class DuettoConnectionService : ConnectionService() {
         c.setActive()
         Calls.connection = c
         Calls.say("active")
+        Calls.backFromAside(c)
         Calls.watchRinging(this)
         Calls.watchOutput(this)
         return c
@@ -953,6 +1129,8 @@ class DuettoConnectionService : ConnectionService() {
     override fun onCreateOutgoingConnectionFailed(
         account: PhoneAccountHandle?, request: ConnectionRequest?,
     ) {
+        if (Calls.notBack("failed")) return
+        Calls.dropped()
         Calls.say("failed")
     }
 }
