@@ -103,6 +103,19 @@ no-tcp-relay
 no-tlsv1
 no-tlsv1_1
 
+# Small answers to STUN. Anybody may ask it, with no credentials - the
+# phones have to - and so may who writes somebody else's address as the
+# sender, and has the answer sent there: a reflection attack. As it
+# comes, coturn answers 92 bytes to a request of 20; with these lines
+# 32, with the one address WebRTC needs (XOR-MAPPED-ADDRESS). The
+# requests may go on coming, but the server is of little use for it.
+# Not no-stun, nor secure-stun: without STUN two different networks
+# cannot meet directly.
+no-rfc5780
+no-stun-backward-compatibility
+response-origin-only-with-rfc5780
+no-software-attribute
+
 # Limits, so as not to leave the relay at the disposal of anybody who
 # finds out the credentials. The quotas count relay sessions at once;
 # with one credential shared by all the phones, as here, user-quota is
