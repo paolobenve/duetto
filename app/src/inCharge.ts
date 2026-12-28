@@ -34,3 +34,21 @@ export function letGo(who: object): boolean {
   holding.delete(who);
   return holding.size === 0;
 }
+
+/**
+ * And which are in the channel.
+ *
+ * The call, the audio mode, the volume keys and the service's lock are
+ * the phone's, one for everybody. The older interface, closing, took
+ * them down under the newer one, which was in the channel already: that
+ * same evening the voice came out of the earpiece, with no call, for
+ * fourteen minutes. Whoever goes leaves them up while another is in.
+ */
+const inside = new Set<object>();
+
+export function nowInside(who: object, yes: boolean) {
+  if (yes) inside.add(who); else inside.delete(who);
+}
+
+/** Is another interface, not this one, in the channel? */
+export const anotherInside = (who: object): boolean => [...inside].some((x) => x !== who);

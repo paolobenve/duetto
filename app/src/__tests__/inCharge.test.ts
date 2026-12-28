@@ -1,4 +1,4 @@
-import { interfaceHolds, letGo, takeCharge } from '../inCharge';
+import { anotherInside, interfaceHolds, letGo, nowInside, takeCharge } from '../inCharge';
 
 describe('which interface is in charge', () => {
   const older = {};
@@ -34,5 +34,28 @@ describe('which interface is in charge', () => {
     letGo(older);
     letGo(older);
     expect(interfaceHolds()).toBe(true);
+  });
+});
+
+describe('who is in the channel', () => {
+  const older = {};
+  const newer = {};
+  afterEach(() => { nowInside(older, false); nowInside(newer, false); });
+
+  it('the older one going leaves the audio to the newer', () => {
+    nowInside(older, true);
+    nowInside(newer, true);
+    expect(anotherInside(older)).toBe(true);
+    nowInside(older, false);
+    expect(anotherInside(older)).toBe(true);
+    expect(anotherInside(newer)).toBe(false);
+  });
+
+  it('alone, or with the other one not in the channel, it takes it down', () => {
+    nowInside(older, true);
+    expect(anotherInside(older)).toBe(false);
+    nowInside(newer, true);
+    nowInside(newer, false);
+    expect(anotherInside(older)).toBe(false);
   });
 });

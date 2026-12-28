@@ -664,6 +664,18 @@ export function useAudioRoute(
     }
   }, [applyRoute]);
 
+  /**
+   * The call was up before this interface listened: its "active" went to
+   * the one before (see inCharge.ts). Without knowing, the output was
+   * asked of the old library and not of the telephony.
+   */
+  const callUp = useCallback(() => {
+    if (inCall.current) return;
+    inCall.current = true;
+    const w = wanted.current;
+    if (w && !frozen()) setTimeout(() => applyRoute(w), 300);
+  }, [applyRoute]);
+
   /*
    * Only the outputs picked by hand are remembered - by the button and
    * the menu, see select and cycle. They used to be remembered at every
@@ -757,6 +769,7 @@ export function useAudioRoute(
   return {
     route: current,
     reapply,
+    callUp,
     resume,
     btGone,
     calm,

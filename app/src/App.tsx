@@ -57,6 +57,7 @@ import {
 import ChannelScreen, { LevelBubble } from './ChannelScreen';
 import { loadPipPosition } from './VideoStage';
 import { useAudioRoute, type AudioRoute } from './audioRoute';
+import { anotherInside, nowInside } from './inCharge';
 import { pairFromLetter } from './pairing';
 import CallAlert, { CallBand, CALL_ALERT_MS } from './CallAlert';
 import {
@@ -2041,6 +2042,8 @@ export default function App() {
    * changes.
    */
   const reapplyRouteRef = useRef<(() => void) | null>(null);
+  const audioCallUpRef = useRef<(() => void) | null>(null);
+  useEffect(() => { audioCallUpRef.current = audio.callUp; }, [audio.callUp]);
   useEffect(() => { reapplyRouteRef.current = audio.reapply; }, [audio.reapply]);
   /**
    * A Bluetooth device met: written down at once, and what to do with it
@@ -2752,7 +2755,7 @@ export default function App() {
       stop();
       if (due) clearTimeout(due);
       if (levelSaveDue.current) saveLevelNow();
-      Volume.takeKeys(false).catch(() => {});
+      if (!anotherInside(thisUi)) Volume.takeKeys(false).catch(() => {});
     };
   }, [inChannel, changeLevel, saveLevelNow]);
 
@@ -2814,10 +2817,18 @@ export default function App() {
    * mode, until the app was opened again.
    */
   const minimizeAfterAudio = useRef(false);
+  /** when the call was last closed from here: its "ended" is no news */
+  const callEndedHere = useRef(0);
   const callAudioDown = () => {
-    // The call Android sees closes with the audio: see Calls.kt.
-    try { InCallManager.stop(); } catch { /* noop */ }
-    Call.end().catch(() => { /* noop */ });
+    // The call Android sees closes with the audio: see Calls.kt. Not
+    // under another interface in the channel: see inCharge.ts.
+    if (anotherInside(thisUi)) {
+      Journal.mark('call-audio:left-to-the-other').catch(() => { /* noop */ });
+    } else {
+      callEndedHere.current = Date.now();
+      try { InCallManager.stop(); } catch { /* noop */ }
+      Call.end().catch(() => { /* noop */ });
+    }
     if (minimizeAfterAudio.current) {
       minimizeAfterAudio.current = false;
       AppWindow.minimize().catch(() => { /* noop */ });
@@ -2926,6 +2937,16 @@ export default function App() {
         if (!inChannelRef.current || otherCall) { owed = inChannelRef.current; return; }
         Journal.mark(`call:placed-again:${why}`).catch(() => { /* noop */ });
         callActiveAt.current = Date.now();
+        // Closed by us and not from outside, the audio went with it.
+        if (why === 'ended-under-us') {
+          try {
+            InCallManager.start({ media: 'audio' });
+            InCallManager.setKeepScreenOn(false);
+            InCallManager.stopProximitySensor();
+          } catch { /* noop */ }
+          Foreground.setInChannel(true).catch(() => { /* noop */ });
+          Audio.claimVolumeKeys(true).catch(() => { /* noop */ });
+        }
         Call.start(channelRef.current || shownNameRef.current || '').then((r) => {
           if (r === 'waiting-phone') {
             phoneBusy.current = true;
@@ -2953,6 +2974,12 @@ export default function App() {
       if (st === 'resumed' || st === 'active') otherCall = false;
       if (st === 'phone-free' && owed) { placeAgain('phone-free'); return; }
       if (st === 'ended-by-system' && inChannelRef.current) placeAgain('closed-outside');
+      // Closed by Duetto itself with this interface in the channel, and
+      // not from here: the net under inCharge.ts. The voice would go on
+      // from the earpiece, with nobody to put it right.
+      if (st === 'ended' && inChannelRef.current && Date.now() - callEndedHere.current > 3000) {
+        placeAgain('ended-under-us');
+      }
     });
     const front = AppState.addEventListener('change', (st) => {
       if (st === 'active' && owed) placeAgain('front');
@@ -5270,14 +5297,15 @@ export default function App() {
       if (stopService.current) {
         stopService.current = false;
         Foreground.stop().catch(() => {});
-      } else if (inChannelRef.current) {
+      } else if (inChannelRef.current && !anotherInside(thisUi)) {
         // Torn down while still in the channel (a change of pair): the
         // service stays for the next connection, the wake lock does not.
         Foreground.setInChannel(false).catch(() => {});
       }
       closeLane('torn-down');
       stopCallAudio();
-      Audio.claimVolumeKeys(false).catch(() => {});
+      if (!anotherInside(thisUi)) Audio.claimVolumeKeys(false).catch(() => {});
+      nowInside(thisUi, false);
     };
     // attachPeer is stable: it only uses refs. `cfg` is read from the
     // closure but is not a dependency: only connKey must redo it all.
@@ -5788,6 +5816,9 @@ export default function App() {
         Journal.mark(`call:not:${r}`).catch(() => {});
         return;
       }
+      // Up already, and its "active" said before we listened: opened by
+      // the interface before this one (see inCharge.ts).
+      if (r === 'already') audioCallUpRef.current?.();
       askRingPermission();
     }).catch(() => { /* noop */ });
     try {
@@ -5822,6 +5853,7 @@ export default function App() {
 
     setInChannel(true);
     inChannelRef.current = true;
+    nowInside(thisUi, true);
     // In front, unless a pairing or the welcome is under way: an entry
     // by itself - a connection rebuilt, its way back in - closed them
     // half done. One is in the channel all the same, behind them.
@@ -6326,6 +6358,7 @@ export default function App() {
     connStateRef.current = 'new';
     setInChannel(false);
     inChannelRef.current = false;
+    nowInside(thisUi, false);
     sig?.setMode('listening');
     setMySince(Date.now());
     // Detaching is not something to do by hand here: it is enough to
