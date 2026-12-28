@@ -51,8 +51,25 @@ function exec(cmd, args) {
   });
 }
 
-/** `add user pass` or `del user`, by the database or by the script. */
+/** How long a write waits for whoever else holds the database - coturn, or a hand. */
+const BUSY_MS = 5000;
+
+let last = Promise.resolve();
+
+/**
+ * One write at a time. A hand-over drops the old phone's user and makes
+ * the new one's in the same instant: side by side the two sqlite3 ran
+ * into each other, and one of them failed with "database is locked" -
+ * a user not made, or, worse, one that stayed after its phone was gone.
+ */
 function run(args) {
+  const mine = last.then(() => write(args));
+  last = mine.catch(() => {});
+  return mine;
+}
+
+/** `add user pass` or `del user`, by the database or by the script. */
+function write(args) {
   if (DB && REALM) {
     const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
     const [op, user, pass] = args;
@@ -60,7 +77,7 @@ function run(args) {
       ? `INSERT OR REPLACE INTO turnusers_lt(realm,name,hmackey) VALUES(${q(REALM)},${q(user)},`
         + `${q(createHash('md5').update(`${user}:${REALM}:${pass}`).digest('hex'))});`
       : `DELETE FROM turnusers_lt WHERE realm=${q(REALM)} AND name=${q(user)};`;
-    return exec('sqlite3', [DB, sql]);
+    return exec('sqlite3', ['-cmd', `.timeout ${BUSY_MS}`, DB, sql]);
   }
   const [cmd, ...head] = CMD.split(/\s+/).filter(Boolean);
   return exec(cmd, [...head, ...args]);
@@ -98,9 +115,10 @@ export function drop(pub) {
   if (!ENABLED || !pub) return;
   const known = turnOf(pub);
   forgetTurn(pub);
-  run(['del', known ? known.user : userFor(pub)]).then(() => {
+  const user = known ? known.user : userFor(pub);
+  run(['del', user]).then(() => {
     console.log(`[duetto] relay user dropped for phone ${pub.slice(0, 12)}…`);
   }).catch((e) => {
-    console.warn(`[duetto] relay user not dropped (${e.message})`);
+    console.warn(`[duetto] relay user ${user} not dropped, it still opens the relay (${e.message})`);
   });
 }
