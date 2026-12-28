@@ -523,6 +523,23 @@ try {
       && withIt.link === `https://${HOST}/duetto/p/12345678/${KEY}#${SECRET}`, withIt);
     check('and without one, the old link', without.app === `duetto://${HOST}/pair/12345678/${KEY}`
       && !without.link.includes('#') && run('#short').app === without.app, without);
+    // The digits alone do not get in while the maker is away: on a
+    // phone, a link with its secret does not offer them.
+    const offered = (html, hash, userAgent) => {
+      const whole = html.match(/<script>\n([\s\S]*?)<\/script>/)[1];
+      const parts = { open: {}, hand: { hidden: false } };
+      new Function('location', 'navigator', 'document', 'setTimeout', whole)(
+        { hash }, { userAgent },
+        { getElementById: (id) => parts[id], querySelectorAll: () => [] }, () => {},
+      );
+      return !parts.hand.hidden;
+    };
+    const missing = await (await fetch(`http://${HOST}/duetto/p/12345678/${KEY}?stay=1`)).text();
+    const seen = [page, missing].map((p) => [
+      offered(p, `#${SECRET}`, 'Android'), offered(p, '', 'Android'), offered(p, `#${SECRET}`, 'X11'),
+    ].join());
+    check('the digits by hand: not on a phone with a secret, there otherwise',
+      seen.every((x) => x === 'false,true,true'), seen);
   }
   page = await (await fetch(`http://${HOST}/duetto/i/ABCD-2345`)).text();
   check('invitation link page bounces into the app', page.includes(`href="duetto://${HOST}/invite/ABCD-2345"`), page.slice(-400));

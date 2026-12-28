@@ -209,8 +209,13 @@ var link = ${js(bare)} + (s ? '#' + s : '');`
 var app = ${js(app)};
 var intent = ${js(intent)};
 var link = ${js(bare)};`;
-  const byHand = `<p>${esc(kind === 'pair' ? w.byHandPair : w.byHandInvite)}</p>
-<p><code>${esc(host)}</code><br><code>${esc(shown)}</code></p>`;
+  // With a secret the digits do not get in while the maker is away: on
+  // a phone, which has the button and the copied link, they are not
+  // offered. Elsewhere they stay - good with the maker there, and the
+  // only thing a computer's page has to give.
+  const byHand = `<div id="hand"><p>${esc(kind === 'pair' ? w.byHandPair : w.byHandInvite)}</p>
+<p><code>${esc(host)}</code><br><code>${esc(shown)}</code></p></div>`;
+  const hideHand = "if (s && /Android/.test(navigator.userAgent)) document.getElementById('hand').hidden = true;";
   const fdroid = `<a class="get" href="${FDROID}">F-Droid</a>`;
   const body = stay
     ? `<p><strong>${esc(w.missing)}</strong></p>
@@ -240,6 +245,7 @@ function keep() {
   try { navigator.clipboard.writeText(link).catch(old); } catch (e) { old(); }
 }
 document.querySelectorAll('a.get').forEach(function (a) { a.addEventListener('click', keep); });
+${hideHand}
 </script>`
     : `<a class="b" id="open" href="${esc(opener)}">${esc(w.open)}</a>
 <small>${esc(w.notOpened)}</small>
@@ -263,6 +269,7 @@ ${body}
 ${stay ? '' : `<script>
 ${secretJs}
 document.getElementById('open').href = ${android ? 'intent' : 'app'};
+${hideHand}
 // Handed to the app after the page is on the screen, and by assigning
 // the location rather than replacing it, which keeps this tab as it is.
 // An intent:// names the package and falls back to this page (stay=1)
