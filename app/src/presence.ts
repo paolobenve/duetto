@@ -14,6 +14,7 @@ import {
   loadConfig, saveConfig, addPair, isPaired, isServerConfigured, pairFileKey, peerShown,
   markPairBroken, ALERT_GAIN,
 } from './config';
+import { interfaceHolds, letGo, takeCharge } from './inCharge';
 import { pairFromLetter } from './pairing';
 import { Signaling } from './signaling';
 import { attachWatchdog, Watchdog } from './watchdog';
@@ -66,9 +67,8 @@ let watchdog: Watchdog | null = null;
  * This is here so that one phone never holds two: the server keeps one
  * seat per side, and the second connection would push the first out,
  * back and forth, forever. The app says so when it opens its own and
- * when it closes it.
+ * when it closes it - each interface for itself: see inCharge.ts.
  */
-let uiInCharge = false;
 
 /**
  * The interface went away without anybody asking it to.
@@ -81,9 +81,13 @@ let tornDown = false;
 /** how recent a swipe out of the recents must be to explain a teardown */
 const RECENTS_WINDOW_MS = 60_000;
 
-export function interfaceInCharge(alive: boolean, closedByThePhone = false) {
-  uiInCharge = alive;
-  if (!alive && closedByThePhone) tornDown = true;
+export function interfaceInCharge(who: object, alive: boolean, closedByThePhone = false) {
+  if (alive) {
+    takeCharge(who);
+    return;
+  }
+  // Torn down with another one open: nobody saw us disappear.
+  if (letGo(who) && closedByThePhone) tornDown = true;
 }
 
 /**
@@ -595,7 +599,7 @@ async function tellOwnDeath(channel: string, wasIn: boolean): Promise<void> {
   if (['force-stopped', 'closed-by-user', 'self-exit', 'permissions-changed'].includes(cause)) return;
   // The app open already: it says it itself, and "touch Enter to go back
   // in" would be read under a channel it has entered by itself.
-  if (uiInCharge) {
+  if (interfaceHolds()) {
     Journal.mark(`death:left-to-app:${cause}`).catch(() => { /* noop */ });
     return;
   }
@@ -603,13 +607,19 @@ async function tellOwnDeath(channel: string, wasIn: boolean): Promise<void> {
   const text = `${t('death.closedNow', { when: deathWhen(m.when), why: deathWhy(cause) })} ${
     wasIn ? t('death.wereInChannel', { channel: inTheChannel(channel) }) : t('death.waitingAgain')}`;
   // Duetto's own update fades as other news: whoever installed it knows.
-  Foreground.noteKept('', text, cause === 'updated-self').catch(() => { /* noop */ });
+  await Foreground.noteKept('', text, cause === 'updated-self').catch(() => { /* noop */ });
+  // The app opened meanwhile: it may have entered, and taken the notice
+  // away, a moment before it was there.
+  if (interfaceHolds()) {
+    Foreground.clearKeptNote().catch(() => { /* noop */ });
+    return;
+  }
   Alarm.play('cue_leave', true, 0, 0.5).catch(() => { /* noop */ });
 }
 
 async function listenNow(): Promise<boolean> {
   if (signaling) return true;
-  if (uiInCharge) {
+  if (interfaceHolds()) {
     log('the app already has its own connection: not opening another');
     return false;
   }
@@ -821,7 +831,7 @@ async function listenNow(): Promise<boolean> {
           sig.close(false);
           return;
         }
-        if (uiInCharge) {
+        if (interfaceHolds()) {
           log('replaced by the interface: stopping');
           stopListening();
           return;
@@ -1052,10 +1062,10 @@ async function listenNow(): Promise<boolean> {
   );
   signaling = sig;
   // The day turned: the line's times are written again, with their day.
-  dayRefresh = () => { if (!uiInCharge && signaling === sig) refresh(); };
+  dayRefresh = () => { if (!interfaceHolds() && signaling === sig) refresh(); };
   // The standing notification's "Call", while this connection is ours.
   callNow = () => {
-    if (uiInCharge || signaling !== sig) return null;
+    if (interfaceHolds() || signaling !== sig) return null;
     const hears = sig.connected && present;
     if (hears) sig.knock();
     return { sent: hears, who: peerShown(pair, name), channel };
@@ -1113,7 +1123,7 @@ let idleTriedAt = 0;
 function watchIdle() {
   if (idleBeat) return;
   idleBeat = Heartbeat.subscribe(() => {
-    if (signaling || starting || uiInCharge) return;
+    if (signaling || starting || interfaceHolds()) return;
     if (Date.now() - idleTriedAt < 5 * 60_000) return;
     idleTriedAt = Date.now();
     Journal.mark('presence:relisten').catch(() => { /* noop */ });

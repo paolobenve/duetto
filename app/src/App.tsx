@@ -460,6 +460,8 @@ async function requestAllPermissions(): Promise<{ mic: boolean; camera: boolean 
 }
 
 export default function App() {
+  /** this interface, for interfaceInCharge: Android may start two (see inCharge.ts) */
+  const thisUi = useRef(null);
   const [screen, setScreen] = useState<Screen>('loading');
   /** the screen, for what runs outside the drawing: see enterChannel */
   const screenRef = useRef<Screen>('loading');
@@ -3657,7 +3659,7 @@ export default function App() {
          * so made them read "their phone closed the app on them" right
          * after an exit they had chosen. True, and misleading.
          */
-        interfaceInCharge(false, inChannelRef.current);
+        interfaceInCharge(thisUi, false, inChannelRef.current);
         Foreground.resumePresence().catch(() => { /* noop */ });
       }
     };
@@ -4375,12 +4377,12 @@ export default function App() {
      * goes, or its line would promise a presence there is not.
      */
     if (handoverQuiet) {
-      interfaceInCharge(true);
+      interfaceInCharge(thisUi, true);
       stopListening();
       Foreground.stop().catch(() => { /* noop */ });
       quietReached.current?.();
       quietReached.current = null;
-      return () => { interfaceInCharge(false); };
+      return () => { interfaceInCharge(thisUi, false); };
     }
     if (!cfg || !isPaired(cfg) || !isServerConfigured(cfg) || !available) return;
     // A pair broken from the other side has nobody to knock for: its
@@ -4403,7 +4405,7 @@ export default function App() {
      * each other off the server, and the channel was entered once more,
      * with its sound. On the moto, at 16:23:45 on 10 October.
      */
-    interfaceInCharge(true);
+    interfaceInCharge(thisUi, true);
     let cancelled = false;
 
     (async () => {
@@ -4416,7 +4418,7 @@ export default function App() {
         // does. The headless connection was closed above to make room
         // for ours; without this, refusing the permission silently cost
         // the phone its reachability as well.
-        interfaceInCharge(false);
+        interfaceInCharge(thisUi, false);
         startListening().catch(() => {});
         return;
       }
@@ -5222,7 +5224,7 @@ export default function App() {
       // From here on the connection is ours: the listening without an
       // interface must know, or it would open a second one that would
       // push this one out.
-      interfaceInCharge(true);
+      interfaceInCharge(thisUi, true);
       sig.connect();
 
       // Automatic entry, if asked for. setMode updates the declared
@@ -5247,7 +5249,7 @@ export default function App() {
       // All the other teardowns are hand-overs, and the other person
       // must not read "they went offline" for a connection that is
       // being remade.
-      interfaceInCharge(false);
+      interfaceInCharge(thisUi, false);
       const goodbye = sayGoodbye.current;
       sayGoodbye.current = false;
       signalingRef.current?.close(goodbye);
