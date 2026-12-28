@@ -129,11 +129,11 @@ Three properties, and the reason for each:
 **The app never sends the code to the server.** Only `pairId`, its fingerprint. A link is
 another matter: opened in a browser, it asks the server for the page behind it, and the
 address holds the code and the maker's key - all the pair's key used to be made of. So a
-link can carry a secret after its `#`, which no browser sends: 128 bits that go into the
+link carries a secret after its `#`, which no browser sends: 128 bits that go into the
 key, that make the proof a letter carries, and that buy the seat of the room waiting for
-it (see pairing.ts). The apps read such links from build 540; making them waits a release,
-for the apps out there to read them first. Until then, a link handed over is as safe as
-the server it goes through.
+it (see pairing.ts). The apps read such links from build 540 and make them from build 583;
+an older app cannot open one, and a link made by an older app, with no secret, is as safe
+as the server it goes through.
 
 **Working out `pairId` is somewhat costly, but not too much.** Eight digits are only 10⁸
 combinations: with an ordinary hash the server could try them all in a few seconds.
@@ -160,15 +160,16 @@ weakness of the code counts no more.
 
 **The code can also travel as a link, and then nobody waits.** The exchange above needs
 both phones awake at the same moment, because each has to receive the other's public key.
-The link `duetto://server/pair/CODE/KEY` carries A's public key beside the code, so
-whoever opens it has everything the shared key is made of - their own secret, A's key,
-the code - and pairs at once. What is left is to let A know: B leaves a **letter** on
+The link `duetto://server/pair/CODE/KEY/SECRET` carries A's public key and the link's
+secret beside the code, so whoever opens it has everything the shared key is made of -
+their own secret, A's key, the code, the link's secret - and pairs at once. What is left is to let A know: B leaves a **letter** on
 the server, its own public key with its name, in the room A had told the server to keep
 **waiting** (a day at most, `await-room`). The server hands the letter to A's card the
 next time it comes to the door, in any room - at once if A is on line - and both the
 letter and the wait go with it; A makes the same key from it (`pairFromLetter`). The
-proofs are not exchanged on this road: the code never went through the server, only in
-the link, and a letter for the wrong room makes a key nobody else has. The room waits
+letter carries B's proof, made with the key: one from somebody who has the code but not
+the link's secret is not taken, and the code goes on waiting. For the same reason the
+digits alone do not get in while A is away; typed with both phones there, they do. The room waits
 only for one guest, the first to leave a letter, as with a code read out loud. What A
 keeps meanwhile is `PendingPair` in its configuration - the secret half and the code -
 and the server keeps the wait and the letter in `devices.json`.

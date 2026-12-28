@@ -214,7 +214,7 @@ What happens underneath:
 
 1. From the code comes `pairId`, the only thing the app tells the server. The app never
    sends the code; a link opened in a browser does show it to the server's page, in its
-   address. What never reaches the server is the secret a link can carry after its `#`:
+   address. What never reaches the server is the secret a link carries after its `#`:
    with it in the key, the code alone is not enough.
 2. The two phones exchange public keys and do a Diffie-Hellman (X25519), mixing the code
    into the derivation.

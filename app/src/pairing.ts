@@ -180,14 +180,14 @@ const LINK_SECRET_BYTES = 16;
 /**
  * Whether the codes made here go out with a secret.
  *
- * Off until the apps that read such links are the ones people install:
- * a link with a secret means nothing to an app before build 540, and
- * whoever has one could not open it - nor type the digits while the
- * maker is away, since the room's seat would want the token. Everything
- * else - reading those links, checking letters and proofs - is on
- * already, and stays the same either way.
+ * On since 0.9.22, whose apps read such links, is the one people
+ * install. A link with a secret means nothing to an app before build
+ * 540: it has to be updated first - nor do the digits serve while the
+ * maker is away, since the room's seat wants the token. With both
+ * phones there they do, as always. Reading those links, and checking
+ * letters and proofs, does not depend on this.
  */
-export const LINK_SECRETS_MADE = false;
+export const LINK_SECRETS_MADE = true;
 
 const toUrl64 = (b: Uint8Array) => encodeBase64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/[=]+$/, '');
 const fromUrl64 = (s: string) => {
