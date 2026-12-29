@@ -512,6 +512,7 @@ export default function WelcomeScreen({ initial, onDone, onClose, arrived, accep
           <Primary label={t('qr.scan')} onPress={() => scanQr('accept')} />
           <Primary label={t('qr.paste')} outline onPress={() => pasteLink('accept')} />
           <Field
+            below
             label={t('welcome.acceptField')}
             value={handed}
             onChange={setHanded}
@@ -700,9 +701,11 @@ function Field(props: {
   hint?: string;
   keyboardType?: 'default' | 'url';
   autoFocus?: boolean;
+  /** under a button, which leaves no room of its own */
+  below?: boolean;
 }) {
   return (
-    <View style={styles.field}>
+    <View style={[styles.field, props.below && styles.fieldBelow]}>
       <Text style={styles.label}>{props.label}</Text>
       <TextInput
         style={styles.input}
@@ -760,6 +763,7 @@ const styles = StyleSheet.create({
     marginTop: 26, marginBottom: 6,
   },
   field: { width: '100%', marginBottom: 6 },
+  fieldBelow: { marginTop: 26 },
   label: { color: '#8892a0', fontSize: 13, marginBottom: 6 },
   input: {
     backgroundColor: '#151a23', color: '#fff', borderRadius: 12,
