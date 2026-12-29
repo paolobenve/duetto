@@ -287,6 +287,21 @@ try {
   g = await join(PORT, guest, '55556666', 'guest');
   check('then a relay user of its own', /^[0-9a-f]{12}$/.test(g.answer.turn?.username || '')
     && g.answer.turn.credential !== 'shared', g.answer.turn);
+  // Two pairs between the same two phones, one forgotten: the relay
+  // user serves the other still, and goes with the last.
+  const guests = g.answer.turn.username;
+  const dropped = () => readFileSync(ADMIN_LOG, 'utf8').includes(`del ${guests}`);
+  g.ws.close(); a.ws.close(); await sleep(200);
+  a = await join(PORT, anna, '55557777', 'anna');
+  g = await join(PORT, guest, '55557777', 'guest');
+  check('the same guest in a second room', g.answer.type === 'joined', g.answer);
+  await askFor(a.ws, { type: 'forget', room: '55557777' }, 'people'); await sleep(200);
+  check('one of two pairs forgotten: the guest keeps its relay user', !dropped(), readFileSync(ADMIN_LOG, 'utf8'));
+  g.ws.close();
+  g = await join(PORT, guest, '55556666', 'guest');
+  check('and the other pair still brings it', g.answer.turn?.username === guests, g.answer);
+  await askFor(a.ws, { type: 'forget', room: '55556666' }, 'people'); await sleep(200);
+  check('the last one forgotten: it goes', dropped(), readFileSync(ADMIN_LOG, 'utf8'));
   g.ws.close(); a.ws.close(); await sleep(200);
   r = await knock(PORT, bruno); await ask(r.ws, { type: 'leave' }); r.ws.close();
   await sleep(300);

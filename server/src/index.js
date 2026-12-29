@@ -1924,6 +1924,20 @@ function tellPairBroken(room, ws) {
 }
 
 /**
+ * The relay users of phones that may have no place here any more: said
+ * once the list is written, and dropped only for those that sit nowhere.
+ *
+ * Two phones with two pairs between them, one forgotten: the guest lost
+ * its relay user with that room, and the other pair was left without a
+ * relay until it came in again.
+ */
+function dropTurnOfGone(pubs) {
+  for (const pub of new Set(pubs)) {
+    if (pub && !AUTHORISED_KEYS.has(pub) && !placeOf(pub)) dropTurn(pub);
+  }
+}
+
+/**
  * Leaving the server, from the app: the member's own decision.
  *
  * Being taken off the list was the owner's alone; being in a pair one
@@ -1937,10 +1951,9 @@ function leaveServer(ws) {
   // Their rooms, before they go: whoever was in a pair with them is
   // told that it is broken, wherever they are.
   const theirs = read().rooms.filter((r) => r.owner === ws.who || r.partner === ws.who);
-  // Their relay user, and those of the guests of their rooms.
-  dropTurn(ws.pub);
-  for (const r of theirs) if (r.owner === ws.who && r.guest) dropTurn(r.guest);
   const gone = removePerson(ws.who);
+  // Their relay user, and those of the guests of their rooms.
+  dropTurnOfGone([ws.pub, ...theirs.filter((r) => r.owner === ws.who).map((r) => r.guest)]);
   console.log(`[duetto] ${ws.who} leaves the server (${gone})`);
   send(ws, { type: 'left' });
   for (const r of theirs) tellPairBroken(r.room, ws);
@@ -2181,7 +2194,7 @@ function ownersBusiness(ws, msg) {
     } else {
       const gone = removeRoom(room, ws.who);
       console.log(`[duetto] ${ws.who} forgets a room of theirs (${gone})`);
-      if (gone && guest) dropTurn(guest);
+      if (gone && guest) dropTurnOfGone([guest]);
       if (!ws.invites) return;
     }
   } else if (!ws.invites) {
@@ -2225,9 +2238,9 @@ function ownersBusiness(ws, msg) {
       // Their card first: whoever is connected with it is told, and
       // let go, so the phone learns at once and not at its next try.
       const pubs = read().devices.filter((d) => d.name === name).map((d) => d.pub);
-      for (const pub of pubs) dropTurn(pub);
-      for (const r of read().rooms) if (r.owner === name && r.guest) dropTurn(r.guest);
+      const guests = read().rooms.filter((r) => r.owner === name).map((r) => r.guest);
       const gone = removePerson(name);
+      dropTurnOfGone([...pubs, ...guests]);
       console.log(`[duetto] ${ws.who} takes ${name} off the list (${gone})`);
       for (const peer of wss.clients) {
         if (peer !== ws && peer.pub && pubs.includes(peer.pub)) {
@@ -2327,8 +2340,7 @@ function refusalReason(msg) {
  */
 function letGoOwners(took, ws) {
   const cards = took.gone.map((g) => g.pub);
-  for (const pub of cards) dropTurn(pub);
-  for (const guest of took.guests) dropTurn(guest);
+  dropTurnOfGone([...cards, ...took.guests]);
   for (const peer of wss.clients) {
     if (peer !== ws && peer.pub && cards.includes(peer.pub)) {
       send(peer, { type: 'removed', why: 'new-owner' });

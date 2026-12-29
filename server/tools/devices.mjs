@@ -19,7 +19,7 @@
  * (offTheList, in index.js).
  */
 import './settings.mjs';
-import { fileName, listUnreadable, read, remove } from '../src/devices.js';
+import { fileName, listUnreadable, placeOf, read, remove } from '../src/devices.js';
 import { drop as dropTurn } from '../src/turn.js';
 
 // A list that is there and cannot be read is not written over, and
@@ -50,8 +50,9 @@ if (cut >= 0) {
     ? `${name}: ${gone} phone(s) taken off the list; still connected, let go within a minute.`
     : `${name}: nobody by that name on the list.`);
   // Each dropped by a command of its own, which says how it went: the
-  // process ends when the last one has.
-  for (const pub of [...cards, ...guests]) dropTurn(pub);
+  // process ends when the last one has. Not whoever still sits in some
+  // other room: see dropTurnOfGone in index.js.
+  for (const pub of new Set([...cards, ...guests])) if (!placeOf(pub)) dropTurn(pub);
 } else {
   show();
 }
